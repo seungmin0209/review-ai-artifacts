@@ -307,11 +307,25 @@ function flatten(t){   // contenteditable 이 붙으면 white-space 가 pre-wrap
 document.addEventListener('dblclick',function(e){var t=target(e);if(!t)return;e.preventDefault();
   flatten(t);
   if(!orig.has(t))orig.set(t,t.innerText);
+  if(!H0.has(t))H0.set(t,t.innerHTML);   // 고치는 중 다시 이중클릭해도 처음 상태를 지킨다
   if(t.tagName==='A'){t.dataset.rvHref=t.getAttribute('href');t.removeAttribute('href')}
   t.setAttribute('contenteditable','plaintext-only');shield(t,false);t.focus();
   t.addEventListener('input',function(){dirty=true;btn.disabled=false;st.textContent=ISMD?'수정됨 — 제출하면 원문에 반영':'수정됨 — 제출하면 파일에 함께 저장됩니다'},{once:true});
-  t.addEventListener('blur',function(){t.removeAttribute('contenteditable');unshield(t);brify(t);if(t.dataset.rvHref!==undefined){t.setAttribute('href',t.dataset.rvHref);delete t.dataset.rvHref}},{once:true});
+  t.addEventListener('blur',function(){t.removeAttribute('contenteditable');unshield(t);brify(t);if(t.dataset.rvHref!==undefined){t.setAttribute('href',t.dataset.rvHref);delete t.dataset.rvHref}
+    var h0=H0.get(t);H0.delete(t);if(h0!==undefined&&h0!==t.innerHTML){UNDO.push({el:t,a:h0,b:t.innerHTML});REDO.length=0}},{once:true});
 },true);
+// 실행취소 — 편집이 끝나면(blur) contenteditable 을 떼고 줄바꿈을 <br> 로 바꾸므로 브라우저의 실행취소 기록이 사라진다.
+// 그래서 끝난 수정은 요소 단위로 직접 쌓아 Cmd/Ctrl+Z 로 되돌리고 Shift+Z·Ctrl+Y 로 다시 실행한다(2026-11-27 승민).
+// 글자를 고치는 중·댓글을 적는 중에는 가로채지 않는다 — 그때는 브라우저 기본 실행취소가 돈다.
+// ponytail: 글자 수정만 되돌린다. 댓글은 마커의 ✕ 로 지운다. innerHTML 을 통째로 갈아 끼우므로 그 요소 '안쪽' 자식에 단 댓글의 마커는 떨어진다(댓글 자체는 제출된다)
+var UNDO=[],REDO=[],H0=new Map();
+function stepEdit(from,to,k,word){var u=from.pop();if(!u){st.textContent=word+'할 수정이 없습니다';return}
+  u.el.innerHTML=u[k];to.push(u);dirty=true;btn.disabled=false;refreshPins();u.el.scrollIntoView({block:'nearest'});
+  st.textContent='수정 '+word+' — 남은 실행취소 '+UNDO.length+'건'}
+document.addEventListener('keydown',function(e){if(!(e.metaKey||e.ctrlKey)||e.altKey)return;
+  var z=e.code==='KeyZ'||/^z$/i.test(e.key),y=e.code==='KeyY'||/^y$/i.test(e.key);if(!z&&!y)return;   // 한글 자판에서는 key 가 'ㅋ' 으로 온다 — code 로도 본다
+  var a=document.activeElement;if(a&&(a.isContentEditable||/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)))return;
+  e.preventDefault();if(y||e.shiftKey)stepEdit(REDO,UNDO,'b','다시 실행');else stepEdit(UNDO,REDO,'a','실행취소')});
 document.addEventListener('mousedown',function(e){var d=document.getElementById('__rv_pop');if(d&&!d.contains(e.target)&&!d.querySelector('textarea').value.trim())closePop()},true); // 적기 전이면 바깥 클릭으로 닫힘
 document.addEventListener('click',function(e){if(ours(e.target))return;var a=e.target.closest('a');if(a&&!e.target.isContentEditable&&!(a.getAttribute('href')||'').startsWith('#')&&!a.hasAttribute('download'))e.preventDefault()},true); // 편집 중 링크 이동 방지
 var PICK=[];   // 여러 문서 파트를 한 번에 고른 목록

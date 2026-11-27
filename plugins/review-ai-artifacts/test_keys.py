@@ -48,7 +48,13 @@ try:
         pg.locator(".s.on p").dblclick(); pg.wait_for_timeout(100)
         pg.keyboard.press("End"); pg.keyboard.press("ArrowLeft"); pg.keyboard.type(" Z")
         assert pg.locator(".s.on p").inner_text() == "본문 하 Z나" and cur() == 0, pg.locator(".s.on p").inner_text()
-        pg.evaluate("document.activeElement.blur()"); pg.evaluate("go(1)"); pg.wait_for_timeout(600)
+        pg.evaluate("document.activeElement.blur()")
+        txt = lambda: pg.locator(".s.on p").inner_text()
+        pg.keyboard.press("Control+z"); assert txt() == "본문 하나", txt()            # 끝난 수정을 되돌린다 (2026-11-27)
+        pg.keyboard.press("Control+Shift+z"); assert txt() == "본문 하 Z나", txt()   # 다시 실행
+        pg.keyboard.press("Control+z"); pg.keyboard.press("Control+y"); assert txt() == "본문 하 Z나", txt()
+        assert pg.locator(".__rv_pin").count() == 1 and cur() == 0
+        pg.evaluate("go(1)"); pg.wait_for_timeout(600)
         assert pg.evaluate("getComputedStyle(document.querySelector('.__rv_pin')).display") == "none"   # 넘긴 장의 마커는 숨는다
         pg.evaluate("go(0)"); pg.wait_for_timeout(600)
         assert pg.evaluate("getComputedStyle(document.querySelector('.__rv_pin')).display") != "none"
