@@ -235,7 +235,7 @@ def feed_rows():
     for line in lines:
         try: r = json.loads(line)
         except ValueError: continue   # 쓰는 중에 읽힌 반쪽 줄은 다음 번에 온다
-        if isinstance(r, dict) and nfc(r.get("doc", "")) == nfc(DOC): out.append({k: str(r.get(k) or "")[:4000] for k in ("ts", "agent", "kind", "text")})
+        if isinstance(r, dict) and r.get("text") and nfc(r.get("doc", "")) == nfc(DOC): out.append({k: str(r.get(k) or "")[:4000] for k in ("ts", "agent", "kind", "text")})
     return out
 def feed_rev():
     try: s = FEED.stat(); return f"{s.st_mtime_ns}:{s.st_size}"
@@ -684,6 +684,7 @@ function feedOpen(on){feed.hidden=!on;if(on){document.documentElement.setAttribu
   try{localStorage.setItem('__rv_feed',on?'1':'0');localStorage.setItem('__rv_feed_seen',String(FSEEN))}catch(e){}feedLabel()}
 function feedHue(s){var h=0;for(var i=0;i<s.length;i++)h=(h*31+s.charCodeAt(i))%360;return h}
 function loadFeed(){fetch('/feed?after='+FN).then(function(r){return r.json()}).then(function(rows){
+  if(rows.length&&rows[0].reset){rows.shift();feedL.textContent='';FN=0;FSEEN=0;feedLabel()}   // 기록 파일이 지워졌거나 새로 시작됐다 — 옛 줄을 비우고 처음부터 받는다
   if(!rows.length)return;
   var first=FN===0,bottom=feedL.scrollHeight-feedL.scrollTop-feedL.clientHeight<60;
   rows.forEach(function(m){var d=document.createElement('div'),w=document.createElement('div'),b=document.createElement('b'),t=document.createElement('span'),x=document.createElement('p');
@@ -844,7 +845,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             try: after = max(0, int((q.get("after") or ["0"])[0]))
             except ValueError: after = 0
-            return reply(self, 200, json.dumps(feed_rows()[after:], ensure_ascii=False), "application/json")
+            rows = feed_rows()   # 화면이 가진 줄 수보다 파일이 짧으면 기록이 지워졌거나 새로 시작된 것이다. 표지 한 줄을 앞세워 전부 다시 준다
+            return reply(self, 200, json.dumps(([{"reset": True}] + rows) if after > len(rows) else rows[after:], ensure_ascii=False), "application/json")
         if self.path.startswith("/doc"): return reply(self, 200, nfc(DOC))
         if self.path.split("?")[0] not in ("/", "/index.html"):   # 모르는 경로에 문서를 내주면 오타 난 요청이 200 으로 성공해 보인다 — 2026-09-22 heartbeat 누락의 진짜 원인
             return reply(self, 404, "없는 경로입니다")

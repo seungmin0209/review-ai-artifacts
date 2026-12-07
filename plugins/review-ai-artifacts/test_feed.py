@@ -55,6 +55,8 @@ try:
         pg.click("#__rv_feedx"); assert pg.is_hidden("#__rv_feed") and pg.evaluate("document.documentElement.hasAttribute('data-rv-feed')") is False
         say("s-aaaa1111", "원본에 합쳤습니다."); pg.wait_for_function("document.getElementById('__rv_feedbtn').textContent.indexOf('(1)')>0", timeout=8000)
         pg.click("#__rv_feedbtn"); assert pg.is_visible("#__rv_feed") and pg.locator("#__rv_feed .m").count() == 3
+        feed.write_text("", encoding="utf-8"); say("s-cccc3333", "기록을 비운 뒤의 첫 말")   # 기록 파일이 지워지고 다시 시작돼도 새 말이 뜬다
+        pg.wait_for_function("document.querySelectorAll('#__rv_feed .m').length===1", timeout=8000); assert "비운 뒤" in pg.inner_text("#__rv_feedl")
         b.close()
     print("통과 — 말이 있을 때만 창이 뜸 · 이 문서의 말만 · 창 안 조작이 편집으로 새지 않음 · 저장 파일에 섞이지 않음 · 접으면 건수만")
 finally:
