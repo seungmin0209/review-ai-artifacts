@@ -217,6 +217,17 @@ if ALREADY:
 IS_MD = DOC.suffix.lower() in (".md", ".markdown")
 EVENTS = DOC.parent / "_review_events.jsonl"
 FEED = DOC.parent / "_review_feed.jsonl"   # 여러 Agent 가 남기는 말. 한 줄에 {ts, doc, agent, kind, text}. 서버는 읽기만 한다 (쓰는 쪽: review-ai-artifacts-multi 의 multi.py say)
+CHG_WINDOW = 600   # 초. 마지막으로 반영된 제출보다 이 시간 안쪽에 낸 제출들의 변경을 함께 보여 준다
+def recent_changes():
+    """변경 표시가 붙은 제출 가운데 최근 묶음. 제출마다 따로 완료 처리해도(여러 건을 모아 반영한 세션, 제출마다 붙은 Agent) 먼저 끝난 쪽의 표시가 사라지지 않는다."""
+    rows = [r for r in review_events.read(EVENTS) if nfc(r.get("doc", "")) == nfc(DOC) and r.get("changes")]
+    if not rows: return []
+    try:
+        cut = datetime.datetime.fromisoformat(rows[-1]["ts"]) - datetime.timedelta(seconds=CHG_WINDOW)
+        return [r for r in rows if datetime.datetime.fromisoformat(r["ts"]) >= cut]
+    except (KeyError, TypeError, ValueError): return rows[-1:]   # 시각이 없는 옛 기록은 예전처럼 마지막 한 건
+
+
 def feed_rows():
     try: lines = FEED.read_text(encoding="utf-8").splitlines()
     except OSError: return []
@@ -556,7 +567,7 @@ function submit(btnEl,final){if(btnEl.disabled)return;
   .then(function(){return post('/confirm',JSON.stringify(ev),'application/json')})
   .then(function(t){if(!ev.conflict)return t;   // 옛 판 위에서 제출했다 — 지금 파일(새 판)을 기준으로 삼아, 에이전트가 이 수정을 얹은 다음 판이 나올 때 새로 고친다
     return fetch('/mtime').then(function(r){return r.text()}).then(function(m){MT=m;STALE=false;fresh.hidden=true;return t})})
-  .then(function(t){lastEvent=JSON.parse(t);submitted=true;marks.hidden=true;setMarks(false);CH=[];PIN=false;showStatus(lastEvent);requestId=null;notes=[];document.querySelectorAll('[data-rv-note]').forEach(function(x){x.removeAttribute('data-rv-note')});
+  .then(function(t){lastEvent=JSON.parse(t);submitted=true;marks.hidden=true;setMarks(false);CH=[];CHL=[];PIN=false;showStatus(lastEvent);requestId=null;notes=[];document.querySelectorAll('[data-rv-note]').forEach(function(x){x.removeAttribute('data-rv-note')});
     document.querySelectorAll('mark[data-rv-mark]').forEach(function(m){m.replaceWith(document.createTextNode(m.textContent))});pins.forEach(function(p){p.remove()});pins.clear();orig.forEach(function(v,el){orig.set(el,el.innerText)});dirty=false;btn.disabled=true;finVis()}).catch(function(e){st.textContent='제출 확인 실패 · 입력 보존됨: '+e}).finally(function(){busyOff(__t0)})}
 ok.addEventListener('click',function(){submit(ok,false)});
 fin.addEventListener('click',function(){submit(fin,true)});
@@ -605,16 +616,18 @@ var PIN=false;   // [변경사항 확인] 을 눌러 테두리를 고정했는�
 function setMarks(on){CH.forEach(function(el){if(on)el.setAttribute('data-rv-changed','');else el.removeAttribute('data-rv-changed')});if(!on)tipOff()}
 function headEl(){var c=document.querySelectorAll('h1,h2,header');for(var i=0;i<c.length;i++)if(!ours(c[i]))return c[i];
   return document.querySelector('main,article')||document.body.firstElementChild}
-function showChanges(){fetch('/changes').then(function(r){return r.json()}).then(function(list){
-  setMarks(false);CH=[];PIN=false;
+var CHL=[];   // 서버가 준 변경 목록. 자리는 볼 때마다 다시 찾는다 — 시제품·장표처럼 화면을 바꿔 그리는 문서는 처음 찾은 요소가 사라지고 다른 화면의 자리가 새로 생긴다
+function showChanges(){fetch('/changes').then(function(r){return r.json()}).then(function(list){CHL=list;locate();marks.classList.remove('on');PIN=false;CUR=-1;navShow(false);tipOff()}).catch(function(){})}
+function locate(){
+  setMarks(false);CH.forEach(function(el){delete el.__rvWhat});CH=[];
   var miss=0;
-  list.forEach(function(c){var el=null;try{el=c.path?document.querySelector(c.path):headEl()}catch(e){}   // 종합댓글은 가리킬 자리가 없다 — 문서 머리에 붙여 보여 준다
+  CHL.forEach(function(c){var el=null;try{el=c.path?document.querySelector(c.path):headEl()}catch(e){}   // 종합댓글은 가리킬 자리가 없다 — 문서 머리에 붙여 보여 준다
     if(!el||ours(el)){miss++;return}
     if(el.__rvWhat){el.__rvWhat.push(c)}else{el.__rvWhat=[c];CH.push(el)}});   // 한 요소에 여러 건이 붙을 수 있다 — 덮어쓰면 뒤엣것만 남는다
-  marks.hidden=!CH.length;var tot=CH.reduce(function(a,el){return a+el.__rvWhat.length},0);marks.textContent='변경사항 확인 ('+tot+(tot!==CH.length?' · '+CH.length+'곳':'')+(miss?' · 못 찾음 '+miss:'')+')';marks.classList.remove('on');PIN=false;CUR=-1;navShow(false);tipOff();
+  marks.hidden=!CHL.length;var tot=CH.reduce(function(a,el){return a+el.__rvWhat.length},0);marks.textContent='변경사항 확인 ('+tot+(tot!==CH.length?' · '+CH.length+'곳':'')+(miss?' · 못 찾음 '+miss:'')+')';
   marks.title=miss?('고쳤다고 기록된 자리 '+miss+'곳을 지금 화면에서 찾지 못했습니다 — 그 부분이 지워졌거나 문서가 다시 만들어져 자리가 바뀐 경우입니다')
                   :'커서를 올리면 고친 곳이 노란 테두리로 보이고, 누르면 고정됩니다';
-}).catch(function(){})}
+}
 var nav=document.getElementById('__rv_nav'),navPrev=document.getElementById('__rv_prev'),
     navNext=document.getElementById('__rv_next'),navIdx=document.getElementById('__rv_idx'),CUR=-1;
 function navShow(on){   // 화살표는 갈 곳이 둘 이상일 때만 — 한 곳뿐이면 데려다주기만 한다
@@ -635,9 +648,9 @@ function afterScroll(cb){   // scrollend 가 없는 브라우저도 있으므로
     if(window.scrollY===last){if(++still>=2){clearInterval(t);cb();return}}else{still=0;last=window.scrollY}
     if(++n>40){clearInterval(t);cb()}   // 2초면 끊는다
   },50)}
-marks.addEventListener('mouseenter',function(){if(!PIN)setMarks(true)});
+marks.addEventListener('mouseenter',function(){if(!PIN){locate();setMarks(true)}});
 marks.addEventListener('mouseleave',function(){if(!PIN)setMarks(false)});
-marks.addEventListener('click',function(){PIN=!PIN;setMarks(PIN);marks.classList.toggle('on',PIN);
+marks.addEventListener('click',function(){PIN=!PIN;if(PIN)locate();setMarks(PIN);marks.classList.toggle('on',PIN);
   if(PIN){goTo(0)}else{if(CUR>=0&&CH[CUR])CH[CUR].removeAttribute('data-rv-cur');CUR=-1;navShow(false);tipOff()}});
 navPrev.addEventListener('click',function(e){e.stopPropagation();goTo(CUR-1)});
 navNext.addEventListener('click',function(e){e.stopPropagation();goTo(CUR+1)});
@@ -821,14 +834,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             mine = {OWNER} | set(LISTENERS)   # 이어받은 세션 앞으로 간 제출도 이 화면의 대기 건수다. 그 세션의 heartbeat 가 멎어도 미처리 제출이 목록에서 사라지면 안 되므로 '한 번이라도 들었던' 세션을 전부 센다
             st_ = review_events.status(EVENTS, DOC, THREAD if CODEX else None, mine); st_["watched"] = watched(); st_["listeners"] = listeners()
             st_["working"] = working() and bool(st_.get("pending_count"))   # 깨워 둔 세션이 아직 반영 중 — 미처리 제출이 남아 있을 때만 그렇게 본다
-            chg = [r for r in review_events.read(EVENTS) if nfc(r.get("doc", "")) == nfc(DOC) and r.get("changes")]
-            st_["chg_rev"] = (chg[-1].get("id") or "") + ":" + str(len(chg[-1]["changes"])) if chg else ""   # 마지막 반영의 id+건수. 바뀌면 화면이 변경 목록을 다시 받는다
+            st_["chg_rev"] = ",".join((r.get("id") or "") + ":" + str(len(r["changes"])) for r in recent_changes())   # 묶음에 든 반영의 id+건수. 바뀌면 화면이 변경 목록을 다시 받는다
             st_["feed_rev"] = feed_rev()   # Agent 대화 파일이 바뀌면 화면이 새 줄을 받아 간다
             return reply(self, 200, json.dumps(st_, ensure_ascii=False), "application/json")
         if self.path.startswith("/mtime"): return reply(self, 200, str(DOC.stat().st_mtime_ns))
-        if self.path == "/changes":   # 가장 최근 반영의 변경 표시
-            rows = [r for r in review_events.read(EVENTS) if nfc(r.get("doc", "")) == nfc(DOC) and r.get("changes")]
-            return reply(self, 200, json.dumps(rows[-1]["changes"] if rows else [], ensure_ascii=False), "application/json")
+        if self.path == "/changes":   # 최근 묶음의 변경 표시
+            return reply(self, 200, json.dumps([c for r in recent_changes() for c in r["changes"]], ensure_ascii=False), "application/json")
         if self.path.startswith("/feed"):   # Agent 대화. ?after=N 이면 N 번째 뒤의 줄만
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             try: after = max(0, int((q.get("after") or ["0"])[0]))

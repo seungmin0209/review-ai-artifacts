@@ -25,6 +25,15 @@ try:
         if m: break
         time.sleep(.1)
     assert m, "서버가 뜨지 않았다"
+    # 변경 표시는 마지막 한 건이 아니라 최근 묶음(10분)이다 — Agent 마다 따로 완료 처리해도 먼저 끝난 쪽이 남는다
+    import urllib.request
+    ev = lambda i, ts: json.dumps({"id": i, "ts": ts, "doc": str(doc), "status": "done", "comments": [], "edits": [], "changes": [{"n": 1, "path": "#a", "what": "[s-" + i + "] 고침"}]}, ensure_ascii=False) + "\n"
+    (d / "_review_events.jsonl").write_text(ev("old", "2026-12-07T22:00:00") + ev("aaa", "2026-12-07T23:41:00") + ev("bbb", "2026-12-07T23:50:00"), encoding="utf-8")
+    get = lambda path: json.loads(urllib.request.urlopen(m.group(0).rstrip("/") + path, timeout=3).read())
+    whats = [c["what"] for c in get("/changes")]
+    assert whats == ["[s-aaa] 고침", "[s-bbb] 고침"], whats
+    assert get("/status")["chg_rev"] == "aaa:1,bbb:1"
+    (d / "_review_events.jsonl").unlink()
     with sync_playwright() as pw:
         b = pw.chromium.launch(); pg = b.new_page(viewport={"width": 1280, "height": 800}); pg.goto(m.group(0)); pg.wait_for_selector("#__rv_bar")
         w0 = pg.evaluate("document.body.getBoundingClientRect().right")
