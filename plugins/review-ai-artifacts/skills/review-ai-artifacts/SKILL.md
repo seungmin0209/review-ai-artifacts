@@ -42,7 +42,7 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 
 - **PostToolUse** `Write|Edit|MultiEdit|NotebookEdit|Bash` — 파일 도구는 `file_path`, **Bash 는 명령문에서 `.html`/`.md` 경로를 뽑아** 실제로 존재하고 60초 안에 바뀐 것만 대상으로 한다
   (`cat > x.html <<EOF`, `tee`, `sed -i`, `cp`, 파이썬 스크립트 등 어떤 경로든 잡힌다).
-- **Stop** (턴 종료) — 안전망. 작업 디렉터리 아래에서 이 세션 중 바뀐 `.html` 이 아직 처리되지 않았으면 그때 발동한다. 어떤 도구로 만들었는지와 무관하다. `stop_hook_active` 면 재발동하지 않는다.
+- **Stop** (턴 종료) — 안전망. **이 세션이 PostToolUse 에서 실제로 건드린 디렉터리만** 비재귀로 훑는다(기록이 없으면 아무것도 하지 않는다). 기준 시각은 세션 시작이 아니라 마지막 도구 호출이라, 세션이 며칠 이어져도 옛 파일을 집지 않는다. 여기서 걸러진 뒤에도 ① 이 세션 대화에 파일명이 나온 적 있는지 ② 다른 세션이 이미 처리했는지 ③ 이미 누가 띄워 둔 문서인지를 확인해 남의 산출물을 배제한다. 어떤 도구로 만들었는지와는 무관하다. `stop_hook_active` 면 재발동하지 않는다.
 
 처리한 문서는 `~/.config/review-ai-artifacts/state.json` 에 세션별로 기록해 같은 문서를 두 번 띄우지 않는다. 설정 파일이 없으면 훅이 `mode: ask` 기본 파일을 만들고 첫 사용 안내를 한 번 넣는다.
 이 훅은 Claude Code용이다. Codex에서 등록됐다고 가정하지 않는다. 훅 없는 환경에서는 스킬을 읽고 직접 실행한다.
@@ -171,6 +171,7 @@ python3 review.py --set-agent Codex            # 환경변수로 감지되지 �
 | 상단 바 [세션 선택칸] | **이 문서를 지켜보는 세션이 둘 이상일 때만** 나타난다(fork 로 갈라진 경우). 고른 세션이 그 제출의 `owner` 가 된다 |
 | 상단 바 [종합댓글달기] | 특정 부분이 아닌 **문서 전체에 대한 종합 댓글**. 핀이 붙지 않고 `path` 가 빈 문자열로 전달된다 |
 | 상단 바 [변경사항 확인 (N)] (검정) | 에이전트가 `--changes` 로 넘긴 고친 곳. **커서를 올린 동안만** 노란 테두리가 보이고, 누르면 고정된다(다시 누르면 해제). 고정 상태에서 요소에 커서를 올리면 무엇을 왜 바꿨는지 뜬다. 평소 화면은 깨끗하다 |
+| 상단 바 [Agent 대화] · 오른쪽 창 | **여러 Agent 가 남긴 말이 한 줄이라도 있을 때만** 나타난다(review-ai-artifacts-multi). 누가 언제 무슨 말을 했는지 쌓이는 받기 전용 창이고 입력칸이 없다 — 할 말은 대화창의 세션에 한다. 질문은 노란 줄, 막힘은 붉은 줄. 열면 문서를 가리지 않고 옆으로 밀고, [접기] 하면 새 말은 단추의 건수로만 보인다 |
 | 상단 바 [마무리] (초록) | 댓글이 없을 때만 보인다. **수정이 없든 있든** "좋다, 이걸로 끝" — 수정은 반영 확인만 받고 편집기가 닫힌다. 댓글을 하나라도 달면 사라지고 [제출] 만 남는다 |
 | [제출] 버튼에 커서 | **어느 세션으로 가는지** 뜬다 — 훅이 띄운 서버는 `작업 폴더 · 세션 ID 앞 8자`. 손으로 띄울 때는 `--session-label` 로 이름을 준다 |
 | Enter | 댓글 보내기 (Shift+Enter 줄바꿈). 보낸 자리에 이니셜 마커 |
@@ -194,6 +195,7 @@ python3 review.py --set-agent Codex            # 환경변수로 감지되지 �
 | `review.py` | 편집기 서버 + 브라우저 UI + 완료 ack · `--close` 종료 CLI (탭 닫힘 뒤 `--idle` 분 유휴면 자동 종료) |
 | `events.py` · `test_events.py` | 제출 저장·Codex queue·상태 갱신, 격리 회귀 검사 |
 | `test_liveness.py` | 화면이 말하는 상태와 실제가 어긋나지 않는지 — 반영 중 공백·끊긴 주인·이어받기 전달·`--doctor`·`--takeover`(묻힌 제출 이관·다른 판 알림). 5초면 끝난다 |
+| `test_feed.py` | Agent 대화 창 — 말이 있을 때만 뜨는지, 이 문서의 말만 보이는지, 창 안의 조작이 편집·댓글로 새지 않는지, 저장 파일에 섞이지 않는지. Playwright 가 없으면 건너뛴다 |
 | `test_keys.py` | 문서가 키·클릭을 가로채는 화면(발표 장표 등)에서 댓글·글자 수정 중 ←→·Space·Backspace·글자 키와 팝업 클릭이 문서로 새지 않는지, 문서 CSS 가 편집기 버튼을 가리지 않는지, 숨은 요소의 마커가 숨는지. Playwright 가 없으면 건너뛴다 |
 | `publish.sh` | 공개 저장소(GitHub `seungmin0209/review-ai-artifacts`) 동기화 + push. **이 폴더를 커밋할 때마다 함께 실행한다** — 공개본이 뒤처지면 마켓플레이스 사용자는 옛 코드를 받는다 (2026-09-15~17 이틀치 18커밋이 밀렸던 전례) |
 | `hook.py` · `register_hook.py` | PostToolUse(Write·Edit·Bash) + Stop 훅과 그 등록 스크립트 |
@@ -202,6 +204,7 @@ python3 review.py --set-agent Codex            # 환경변수로 감지되지 �
 | `README.md` | Codex · Gemini 등 Claude 외 에이전트용 요약 |
 | `~/.config/review-ai-artifacts/config.json` | 사용자 설정 (mode · cases · initial · agent) |
 | `<문서 폴더>/_review_events.jsonl` | 제출 기록. gitignore 대상 |
+| `<문서 폴더>/_review_feed.jsonl` | Agent 대화 창에 뜨는 말. 한 줄에 `{ts, doc, agent, kind, text}`(`kind`: `q` 질문 · `e` 막힘). 서버는 읽기만 한다(`/feed?after=N`). gitignore 대상 |
 
 ## QA 문서 피드백
 

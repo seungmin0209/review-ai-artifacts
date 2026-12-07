@@ -77,7 +77,7 @@ if A.doctor:
         if not h.get("doc"): continue
         live += 1
         doc = pathlib.Path(h["doc"]); evs = doc.parent / "_review_events.jsonl"
-        pend = [r for r in review_events.read(evs) if r.get("doc") == str(doc) and r.get("status") == "new"] if evs.exists() else []
+        pend = [r for r in review_events.read(evs) if nfc(r.get("doc", "")) == nfc(doc) and r.get("status") == "new"] if evs.exists() else []
         why = []
         if pend and not h.get("watched") and not h.get("working"):
             why.append(f"제출 {len(pend)}건이 아무에게도 가지 않았다 — 이 문서를 지켜보는 세션이 없다")
@@ -124,7 +124,7 @@ if THREAD:
     THREAD = str(uuid.UUID(THREAD))  # Exact session only; never route by display name or --last.
 if A.ack:
     row = next((r for r in review_events.read(EVENTS) if r.get("id") == A.ack), None)
-    if row is None or row.get("doc") != str(DOC): raise SystemExit("이 문서의 제출 ID가 아닙니다")
+    if row is None or nfc(row.get("doc", "")) != nfc(DOC): raise SystemExit("이 문서의 제출 ID가 아닙니다")   # 상대 경로는 cwd(한글 폴더면 NFD)로 풀린다 — 제출 기록은 NFC
     fields = dict(status="done", result=A.result)
     if A.changes:
         try: items = json.loads(A.changes)
@@ -216,6 +216,19 @@ if ALREADY:
     print(f"이미 떠 있음: http://localhost:{PORT}/  ({DOC.name})", flush=True); sys.exit(0)
 IS_MD = DOC.suffix.lower() in (".md", ".markdown")
 EVENTS = DOC.parent / "_review_events.jsonl"
+FEED = DOC.parent / "_review_feed.jsonl"   # 여러 Agent 가 남기는 말. 한 줄에 {ts, doc, agent, kind, text}. 서버는 읽기만 한다 (쓰는 쪽: review-ai-artifacts-multi 의 multi.py say)
+def feed_rows():
+    try: lines = FEED.read_text(encoding="utf-8").splitlines()
+    except OSError: return []
+    out = []
+    for line in lines:
+        try: r = json.loads(line)
+        except ValueError: continue   # 쓰는 중에 읽힌 반쪽 줄은 다음 번에 온다
+        if isinstance(r, dict) and nfc(r.get("doc", "")) == nfc(DOC): out.append({k: str(r.get(k) or "")[:4000] for k in ("ts", "agent", "kind", "text")})
+    return out
+def feed_rev():
+    try: s = FEED.stat(); return f"{s.st_mtime_ns}:{s.st_size}"
+    except OSError: return ""
 
 UI = r"""
 <style id="__rv_css">
@@ -266,10 +279,25 @@ body{padding-top:50px!important}
 #__rv_pop .lbl{color:#e8e8e8;font-size:17px}
 #__rv_pop .go{width:44px;height:44px;border-radius:12px;border:0;background:#c96442;color:#fff;cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0}
 #__rv_pop .go:disabled{background:#4a3a34;color:#8a7a74;cursor:default}#__rv_pop .go svg{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
-@media print{#__rv_bar,#__rv_css,#__rv_pop,.__rv_pin{display:none}body{padding-top:0!important}}
+/* Agent 대화 — 여러 Agent 가 남긴 말을 받기만 하는 창. 말이 한 줄이라도 있을 때만 나타난다 (review-ai-artifacts-multi) */
+#__rv_feed{position:fixed;top:50px;right:0;bottom:0;width:320px;z-index:99997;display:flex;flex-direction:column;color-scheme:dark;background:#1f1f1f;color:#d4d4d4;
+  border-left:1px solid #333;font:13px/1.55 -apple-system,system-ui,"Apple SD Gothic Neo",sans-serif;box-sizing:border-box}
+#__rv_feed[hidden]{display:none}#__rv_bar #__rv_feedbtn.on{border-color:#5b7fc7;color:#a9c4f5}
+#__rv_feed *{box-sizing:border-box;word-break:keep-all;overflow-wrap:anywhere;white-space:normal;writing-mode:horizontal-tb;letter-spacing:normal;text-transform:none;text-align:left;float:none;transform:none}
+#__rv_feed .h{flex:0 0 auto;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px;border-bottom:1px solid #333;color:#fff;font-weight:600}
+#__rv_feed .h small{color:#8a8a8a;font-weight:400;font-size:12px;margin-right:auto}
+#__rv_feed .h button{font:inherit;font-weight:400;font-size:12px;padding:3px 10px;border-radius:7px;border:1px solid #3a3a3a;background:#2b2b2b;color:#e8e8e8;cursor:pointer}
+#__rv_feed .l{flex:1 1 auto;overflow-y:auto;padding:6px 0 16px}
+#__rv_feed .m{padding:8px 14px;border-left:3px solid transparent}
+#__rv_feed .m .w{display:flex;gap:8px;align-items:baseline;font-size:12px}#__rv_feed .m .w b{font-weight:600}#__rv_feed .m .w span{color:#8a8a8a;flex:0 0 auto}
+#__rv_feed .m p{margin:2px 0 0;padding:0;white-space:pre-wrap;color:#e0e0e0;font:inherit}
+#__rv_feed .m.q{border-left-color:#e0a000;background:rgba(224,160,0,.09)}#__rv_feed .m.e{border-left-color:#f87171;background:rgba(248,113,113,.09)}
+@media(min-width:900px){html[data-rv-feed]{margin-right:320px!important}}   /* 문서를 가리지 않고 옆으로 민다. 좁은 창에서는 위에 겹친다 */
+@media print{#__rv_bar,#__rv_css,#__rv_pop,.__rv_pin,#__rv_feed{display:none}body{padding-top:0!important}html[data-rv-feed]{margin-right:0!important}}
 </style>
 <div id="__rv_bar"><b>Edit &amp; Tell __AGENT__ what to do</b>
-<button id="__rv_whole">종합댓글달기</button><button id="__rv_save" hidden disabled>저장</button><button id="__rv_fin" class="fin" title="더 고칠 것 없음 — 수정이 있으면 반영 확인만 받고 이 검토를 끝낸다">마무리</button><button id="__rv_ok" class="pri">진행중인 __AGENT__ Session에 제출</button><button id="__rv_copy" hidden>전달 요청 복사</button><button id="__rv_fresh" hidden>새 판 불러오기</button><button id="__rv_marks" hidden title="커서를 올리면 고친 곳이 노란 테두리로 보이고, 누르면 고정됩니다">변경사항 확인</button><span id="__rv_nav" hidden><button id="__rv_prev" title="이전 변경 (Shift+Enter)">&#8743;</button><span class="idx" id="__rv_idx"></span><button id="__rv_next" title="다음 변경 (Enter)">&#8744;</button></span><span class="st" id="__rv_st" role="status" aria-live="polite">__DELIVERY_LABEL__</span><span class="hint">이중클릭하여 직접 편집. 우클릭하여 현 __AGENT__ Session에게 Comment</span></div>
+<button id="__rv_whole">종합댓글달기</button><button id="__rv_save" hidden disabled>저장</button><button id="__rv_fin" class="fin" title="더 고칠 것 없음 — 수정이 있으면 반영 확인만 받고 이 검토를 끝낸다">마무리</button><button id="__rv_ok" class="pri">진행중인 __AGENT__ Session에 제출</button><button id="__rv_copy" hidden>전달 요청 복사</button><button id="__rv_fresh" hidden>새 판 불러오기</button><button id="__rv_feedbtn" hidden title="여러 Agent 가 남긴 말을 오른쪽 창에서 봅니다. 받기만 하는 창이고, 할 말은 대화창의 세션에 합니다">Agent 대화</button><button id="__rv_marks" hidden title="커서를 올리면 고친 곳이 노란 테두리로 보이고, 누르면 고정됩니다">변경사항 확인</button><span id="__rv_nav" hidden><button id="__rv_prev" title="이전 변경 (Shift+Enter)">&#8743;</button><span class="idx" id="__rv_idx"></span><button id="__rv_next" title="다음 변경 (Enter)">&#8744;</button></span><span class="st" id="__rv_st" role="status" aria-live="polite">__DELIVERY_LABEL__</span><span class="hint">이중클릭하여 직접 편집. 우클릭하여 현 __AGENT__ Session에게 Comment</span></div>
+<div id="__rv_feed" hidden><div class="h"><span>Agent 대화</span><small id="__rv_feedn"></small><button id="__rv_feedx">접기</button></div><div class="l" id="__rv_feedl"></div></div>
 <script id="__rv_js">
 (function(){
 Array.from(document.body.children).forEach(function(x){if(String(x.id||'').indexOf('__rv_')!==0)x.setAttribute('data-rv-orig','')});   // 편집기 요소는 제외 — 표식이 붙으면 저장 때 걸러지지 않는다
@@ -278,7 +306,7 @@ var dirty=false,submitted=false,orig=new Map(),notes=[],INITIAL=__INITIAL__,ISMD
 var bar=document.getElementById('__rv_bar'),st=document.getElementById('__rv_st'),btn=document.getElementById('__rv_save'),ok=document.getElementById('__rv_ok'),fresh=document.getElementById('__rv_fresh'),AGENT='__AGENT__';
 fresh.addEventListener('click',function(){if(notes.length||dirty){if(!confirm('지금 화면의 수정과 댓글이 사라집니다. 새 판을 불러올까요?'))return}location.reload()});
 document.getElementById('__rv_whole').addEventListener('click',function(e){var r=e.currentTarget.getBoundingClientRect();openPop(null,'',null,r.left+window.scrollX,r.bottom+window.scrollY)});   // 특정 요소가 아닌 문서 전체에 다는 총평
-function ours(el){return el.closest('#__rv_bar,#__rv_pop,.__rv_pin')}
+function ours(el){return el.closest('#__rv_bar,#__rv_pop,.__rv_pin,#__rv_feed')}
 // 발표 장표처럼 문서가 window·document 에서 ←→·Space·Enter·Backspace·글자 키를 가로채면, 댓글을 적거나 글자를 고치는 중에
 // 커서가 안 움직이고 장이 넘어갔다(2026-10-15 승민). 편집기 창과 고치는 중인 요소에서 난 이벤트는 문서까지 올라가지 않게 막는다.
 // Escape·Cmd+S 는 편집기 자신의 document 단축키라 통과시킨다.
@@ -287,7 +315,7 @@ function shieldKey(e){if(e.key==='Escape'||((e.metaKey||e.ctrlKey)&&/^s$/i.test(
 function shieldPtr(e){e.stopPropagation()}
 function shield(el,ptr){KEYS.forEach(function(t){el.addEventListener(t,shieldKey)});if(ptr)PTRS.forEach(function(t){el.addEventListener(t,shieldPtr,{passive:true})})}
 function unshield(el){KEYS.forEach(function(t){el.removeEventListener(t,shieldKey)})}
-shield(bar,true);
+shield(bar,true);shield(document.getElementById('__rv_feed'),true);
 var VOID={IMG:1,SVG:1,BR:1,HR:1,INPUT:1,VIDEO:1,CANVAS:1,PICTURE:1,SOURCE:1};
 function hasText(el){if(Array.from(el.childNodes).some(function(n){return n.nodeType===3&&n.textContent.trim()}))return true;
   return el.children.length===0&&!VOID[el.tagName]&&(orig.has(el)||el.isContentEditable||/^(H[1-6]|P|LI|TD|TH|SPAN|B|EM|STRONG|SMALL|FIGCAPTION|SUMMARY|LABEL|A|CODE)$/.test(el.tagName))}  // 글자를 다 지운 요소도 다시 잡힌다
@@ -482,12 +510,12 @@ function brify(el){var w=document.createTreeWalker(el,NodeFilter.SHOW_TEXT),node
 function edits(){var out=[];orig.forEach(function(before,el){var after=el.innerText;if(before!==after)out.push({path:path(el),before:before.trim(),after:after.trim()})});return out}
 function serialize(){orig.forEach(function(v,el){brify(el)});   // 편집한 요소의 줄바꿈을 <br> 로 (blur 를 놓친 경우 대비)
   var c=document.documentElement.cloneNode(true);
-  c.querySelectorAll('#__rv_css,#__rv_bar,#__rv_js,#__rv_pop,#__rv_tip,.__rv_pin').forEach(function(x){x.remove()});   // 핀은 클래스라 id 목록에서 빠져 파일에 박히곤 했다 (댓글 원문이 title 로 남는다)
+  c.querySelectorAll('#__rv_css,#__rv_bar,#__rv_js,#__rv_pop,#__rv_tip,.__rv_pin,#__rv_feed').forEach(function(x){x.remove()});   // 핀은 클래스라 id 목록에서 빠져 파일에 박히곤 했다 (댓글 원문이 title 로 남는다)
   Array.from(c.querySelector('body').children).forEach(function(x){if(!x.hasAttribute('data-rv-orig'))x.remove()});    // 확장·스크립트가 끼운 것. 속성을 지우기 전에 판정한다
   c.querySelectorAll('mark[data-rv-mark]').forEach(function(m){m.replaceWith(document.createTextNode(m.textContent))});
   c.querySelectorAll('[contenteditable]').forEach(function(x){x.removeAttribute('contenteditable')});
   c.querySelectorAll('*').forEach(function(x){Array.from(x.attributes).forEach(function(a){if(a.name.indexOf('data-rv-')===0){if(a.name==='data-rv-href')x.setAttribute('href',a.value);x.removeAttribute(a.name)}})});
-  c.removeAttribute('data-theme');return '<!doctype html>'+c.outerHTML}
+  c.removeAttribute('data-theme');c.removeAttribute('data-rv-feed');return '<!doctype html>'+c.outerHTML}
 function post(url,body,type,extra){var h={'Content-Type':type};for(var k in (extra||{}))h[k]=extra[k];
   return fetch(url,{method:'POST',headers:h,body:body}).then(function(r){return r.text().then(function(t){if(!r.ok){var e=new Error(t||('HTTP '+r.status));e.code=r.status;throw e}return t})})}
 function save(force,fromSubmit){if(document.activeElement&&document.activeElement.isContentEditable)document.activeElement.blur();
@@ -635,8 +663,27 @@ document.addEventListener('mouseover',function(e){
   if(TIP&&TIP.__for===el)return;
   tipFor(el)});
 showChanges();
+// Agent 대화 — <문서 폴더>/_review_feed.jsonl 에 쌓인 말을 받아 보여 주기만 한다. 입력칸은 없다: 할 말은 대화창의 세션에 한다.
+var feed=document.getElementById('__rv_feed'),feedL=document.getElementById('__rv_feedl'),feedB=document.getElementById('__rv_feedbtn'),feedN=document.getElementById('__rv_feedn'),FREV=null,FN=0,FSEEN=0;
+try{FSEEN=+localStorage.getItem('__rv_feed_seen')||0}catch(e){}
+function feedLabel(){var u=feed.hidden?Math.max(0,FN-FSEEN):0;feedB.textContent='Agent 대화'+(u?' ('+u+')':'');feedB.classList.toggle('on',!feed.hidden);feedN.textContent=FN+'건 · 받기 전용'}
+function feedOpen(on){feed.hidden=!on;if(on){document.documentElement.setAttribute('data-rv-feed','');FSEEN=FN;feedL.scrollTop=feedL.scrollHeight}else document.documentElement.removeAttribute('data-rv-feed');
+  try{localStorage.setItem('__rv_feed',on?'1':'0');localStorage.setItem('__rv_feed_seen',String(FSEEN))}catch(e){}feedLabel()}
+function feedHue(s){var h=0;for(var i=0;i<s.length;i++)h=(h*31+s.charCodeAt(i))%360;return h}
+function loadFeed(){fetch('/feed?after='+FN).then(function(r){return r.json()}).then(function(rows){
+  if(!rows.length)return;
+  var first=FN===0,bottom=feedL.scrollHeight-feedL.scrollTop-feedL.clientHeight<60;
+  rows.forEach(function(m){var d=document.createElement('div'),w=document.createElement('div'),b=document.createElement('b'),t=document.createElement('span'),x=document.createElement('p');
+    d.className='m'+(m.kind==='q'?' q':m.kind==='e'?' e':'');w.className='w';b.textContent=m.agent||'Agent';b.style.color='hsl('+feedHue(m.agent||'')+',65%,70%)';
+    t.textContent=String(m.ts||'').slice(11,16);x.textContent=m.text||'';w.appendChild(b);w.appendChild(t);d.appendChild(w);d.appendChild(x);feedL.appendChild(d)});
+  FN+=rows.length;feedB.hidden=false;
+  if(first){var pref=null;try{pref=localStorage.getItem('__rv_feed')}catch(e){}feedOpen(pref!=='0')}   // 처음 말이 들어오면 연다. 접어 둔 적이 있으면 접힌 채 건수만 보인다
+  else if(!feed.hidden){FSEEN=FN;try{localStorage.setItem('__rv_feed_seen',String(FSEEN))}catch(e){}if(bottom)feedL.scrollTop=feedL.scrollHeight}
+  feedLabel()}).catch(function(){})}
+feedB.addEventListener('click',function(){feedOpen(feed.hidden)});
+document.getElementById('__rv_feedx').addEventListener('click',function(){feedOpen(false)});
 var CHREV=null;
-setInterval(function(){if(ok.disabled)return;fetch('/status').then(function(r){return r.json()}).then(function(r){setWatched(r.watched,r.working);setListeners(r.listeners);   // 새 판 안내 중에도 버튼 색은 계속 맞춘다 — 여기서 멈추면 감시가 돌아와도 회색이 굳는다
+setInterval(function(){if(ok.disabled)return;fetch('/status').then(function(r){return r.json()}).then(function(r){setWatched(r.watched,r.working);setListeners(r.listeners);if(r.feed_rev!==FREV){FREV=r.feed_rev;loadFeed()}   // 새 판 안내 중에도 버튼 색은 계속 맞춘다 — 여기서 멈추면 감시가 돌아와도 회색이 굳는다
 if(STALE)return;if(CHREV===null){CHREV=r.chg_rev}else if(r.chg_rev!==CHREV){CHREV=r.chg_rev;showChanges()}   // 반영이 새로 기록됐다 — 문서가 그대로여도 변경 표시는 갱신해야 한다
 if(r.id||r.pending_count){lastEvent=r;showStatus(r)}}).catch(function(){})},2000);
 try{var __y=sessionStorage.getItem('__rv_y');if(__y!==null){sessionStorage.removeItem('__rv_y');addEventListener('load',function(){scrollTo(0,+__y)})}}catch(e){}
@@ -774,13 +821,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
             mine = {OWNER} | set(LISTENERS)   # 이어받은 세션 앞으로 간 제출도 이 화면의 대기 건수다. 그 세션의 heartbeat 가 멎어도 미처리 제출이 목록에서 사라지면 안 되므로 '한 번이라도 들었던' 세션을 전부 센다
             st_ = review_events.status(EVENTS, DOC, THREAD if CODEX else None, mine); st_["watched"] = watched(); st_["listeners"] = listeners()
             st_["working"] = working() and bool(st_.get("pending_count"))   # 깨워 둔 세션이 아직 반영 중 — 미처리 제출이 남아 있을 때만 그렇게 본다
-            chg = [r for r in review_events.read(EVENTS) if r.get("doc") == str(DOC) and r.get("changes")]
+            chg = [r for r in review_events.read(EVENTS) if nfc(r.get("doc", "")) == nfc(DOC) and r.get("changes")]
             st_["chg_rev"] = (chg[-1].get("id") or "") + ":" + str(len(chg[-1]["changes"])) if chg else ""   # 마지막 반영의 id+건수. 바뀌면 화면이 변경 목록을 다시 받는다
+            st_["feed_rev"] = feed_rev()   # Agent 대화 파일이 바뀌면 화면이 새 줄을 받아 간다
             return reply(self, 200, json.dumps(st_, ensure_ascii=False), "application/json")
         if self.path.startswith("/mtime"): return reply(self, 200, str(DOC.stat().st_mtime_ns))
         if self.path == "/changes":   # 가장 최근 반영의 변경 표시
-            rows = [r for r in review_events.read(EVENTS) if r.get("doc") == str(DOC) and r.get("changes")]
+            rows = [r for r in review_events.read(EVENTS) if nfc(r.get("doc", "")) == nfc(DOC) and r.get("changes")]
             return reply(self, 200, json.dumps(rows[-1]["changes"] if rows else [], ensure_ascii=False), "application/json")
+        if self.path.startswith("/feed"):   # Agent 대화. ?after=N 이면 N 번째 뒤의 줄만
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            try: after = max(0, int((q.get("after") or ["0"])[0]))
+            except ValueError: after = 0
+            return reply(self, 200, json.dumps(feed_rows()[after:], ensure_ascii=False), "application/json")
         if self.path.startswith("/doc"): return reply(self, 200, nfc(DOC))
         if self.path.split("?")[0] not in ("/", "/index.html"):   # 모르는 경로에 문서를 내주면 오타 난 요청이 200 으로 성공해 보인다 — 2026-09-22 heartbeat 누락의 진짜 원인
             return reply(self, 404, "없는 경로입니다")
@@ -799,7 +852,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             base = self.headers.get("X-Base-Mtime")
             if base and not self.headers.get("X-Force") and base != str(DOC.stat().st_mtime_ns):   # 에이전트가 그 사이 고쳤다
                 return reply(self, 409, "그 사이 문서가 바뀌었습니다")
-            leak = next((m for m in ("__rv_bar", "__rv_pop", "__rv_pin", "__rv_tip", "__rv_js", "data-rv-note", "data-rv-changed") if m in raw), None)
+            leak = next((m for m in ("__rv_bar", "__rv_pop", "__rv_pin", "__rv_tip", "__rv_js", "__rv_feed", "data-rv-note", "data-rv-changed") if m in raw), None)
             if leak: return reply(self, 400, f"편집기 흔적({leak})이 섞여 들어와 저장하지 않았습니다 — 화면을 새로 고친 뒤 다시 시도하세요")
             bak = DOC.with_suffix(".html.bak")
             if not bak.exists(): bak.write_bytes(DOC.read_bytes())
