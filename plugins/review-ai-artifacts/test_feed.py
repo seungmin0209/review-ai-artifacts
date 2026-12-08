@@ -57,7 +57,13 @@ try:
         pg.click("#__rv_feedbtn"); assert pg.is_visible("#__rv_feed") and pg.locator("#__rv_feed .m").count() == 3
         feed.write_text("", encoding="utf-8"); say("s-cccc3333", "기록을 비운 뒤의 첫 말")   # 기록 파일이 지워지고 다시 시작돼도 새 말이 뜬다
         pg.wait_for_function("document.querySelectorAll('#__rv_feed .m').length===1", timeout=8000); assert "비운 뒤" in pg.inner_text("#__rv_feedl")
+        # 열어 둔 채 새로 고쳐지면 문서의 스크립트가 돌기 전에 자리가 잡혀 있어야 한다. 뒤늦게 열리면 문서 폭이 바뀌어 보던 자리가 밀린다
+        pg.add_init_script("addEventListener('DOMContentLoaded',function(){window.__early=[document.documentElement.hasAttribute('data-rv-feed'),document.documentElement.clientWidth]})")
+        pg.reload(); pg.wait_for_selector("#__rv_feed .m", timeout=8000)
+        early, w = pg.evaluate("window.__early"); assert early and w == pg.evaluate("document.documentElement.clientWidth") and pg.is_visible("#__rv_feed"), "새로 고친 뒤 대화 창 자리가 늦게 잡힌다"
+        pg.click("#__rv_feedx"); pg.reload(); pg.wait_for_selector("#__rv_feedbtn", timeout=8000)
+        assert pg.evaluate("window.__early")[0] is False and pg.is_hidden("#__rv_feed"), "접어 둔 대화 창이 새로 고친 뒤 열렸다"
         b.close()
-    print("통과 — 말이 있을 때만 창이 뜸 · 이 문서의 말만 · 창 안 조작이 편집으로 새지 않음 · 저장 파일에 섞이지 않음 · 접으면 건수만")
+    print("통과 — 말이 있을 때만 창이 뜸 · 이 문서의 말만 · 창 안 조작이 편집으로 새지 않음 · 저장 파일에 섞이지 않음 · 접으면 건수만 · 새로 고쳐도 열린 채")
 finally:
     srv.terminate()

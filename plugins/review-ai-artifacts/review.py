@@ -241,6 +241,9 @@ def feed_rev():
     try: s = FEED.stat(); return f"{s.st_mtime_ns}:{s.st_size}"
     except OSError: return ""
 
+# 대화 창을 열어 둔 채 새로 고쳐질 때, 문서의 스크립트가 돌기 전에 창 자리를 먼저 비운다. 뒤늦게 열면 문서 폭이 320px 줄어
+# 줄바꿈이 달라지고, 문서가 스스로 되돌린 스크롤 자리가 새로 고칠 때마다 밀린다 (2026-12-08). 문서를 가리지 않고 옆으로 민다. 좁은 창에서는 위에 겹친다
+PRE = """<style id="__rv_pre">@media(min-width:900px){html[data-rv-feed]{margin-right:320px!important}}</style><script id="__rv_prejs">try{if(localStorage.getItem('__rv_feed')==='1')document.documentElement.setAttribute('data-rv-feed','')}catch(e){}</script>"""
 UI = r"""
 <style id="__rv_css">
 [data-rv-hover]{outline:2px dashed #b45f06;outline-offset:2px;cursor:text}
@@ -303,7 +306,6 @@ body{padding-top:50px!important}
 #__rv_feed .m .w{display:flex;gap:8px;align-items:baseline;font-size:12px}#__rv_feed .m .w b{font-weight:600}#__rv_feed .m .w span{color:#8a8a8a;flex:0 0 auto}
 #__rv_feed .m p{margin:2px 0 0;padding:0;white-space:pre-wrap;color:#e0e0e0;font:inherit}
 #__rv_feed .m.q{border-left-color:#e0a000;background:rgba(224,160,0,.09)}#__rv_feed .m.e{border-left-color:#f87171;background:rgba(248,113,113,.09)}
-@media(min-width:900px){html[data-rv-feed]{margin-right:320px!important}}   /* 문서를 가리지 않고 옆으로 민다. 좁은 창에서는 위에 겹친다 */
 @media print{#__rv_bar,#__rv_css,#__rv_pop,.__rv_pin,#__rv_feed{display:none}body{padding-top:0!important}html[data-rv-feed]{margin-right:0!important}}
 </style>
 <div id="__rv_bar"><b>Edit &amp; Tell __AGENT__ what to do</b>
@@ -521,7 +523,7 @@ function brify(el){var w=document.createTreeWalker(el,NodeFilter.SHOW_TEXT),node
 function edits(){var out=[];orig.forEach(function(before,el){var after=el.innerText;if(before!==after)out.push({path:path(el),before:before.trim(),after:after.trim()})});return out}
 function serialize(){orig.forEach(function(v,el){brify(el)});   // 편집한 요소의 줄바꿈을 <br> 로 (blur 를 놓친 경우 대비)
   var c=document.documentElement.cloneNode(true);
-  c.querySelectorAll('#__rv_css,#__rv_bar,#__rv_js,#__rv_pop,#__rv_tip,.__rv_pin,#__rv_feed').forEach(function(x){x.remove()});   // 핀은 클래스라 id 목록에서 빠져 파일에 박히곤 했다 (댓글 원문이 title 로 남는다)
+  c.querySelectorAll('#__rv_pre,#__rv_prejs,#__rv_css,#__rv_bar,#__rv_js,#__rv_pop,#__rv_tip,.__rv_pin,#__rv_feed').forEach(function(x){x.remove()});   // 핀은 클래스라 id 목록에서 빠져 파일에 박히곤 했다 (댓글 원문이 title 로 남는다)
   Array.from(c.querySelector('body').children).forEach(function(x){if(!x.hasAttribute('data-rv-orig'))x.remove()});    // 확장·스크립트가 끼운 것. 속성을 지우기 전에 판정한다
   c.querySelectorAll('mark[data-rv-mark]').forEach(function(m){m.replaceWith(document.createTextNode(m.textContent))});
   c.querySelectorAll('[contenteditable]').forEach(function(x){x.removeAttribute('contenteditable')});
@@ -679,13 +681,14 @@ showChanges();
 // Agent 대화 — <문서 폴더>/_review_feed.jsonl 에 쌓인 말을 받아 보여 주기만 한다. 입력칸은 없다: 할 말은 대화창의 세션에 한다.
 var feed=document.getElementById('__rv_feed'),feedL=document.getElementById('__rv_feedl'),feedB=document.getElementById('__rv_feedbtn'),feedN=document.getElementById('__rv_feedn'),FREV=null,FN=0,FSEEN=0;
 try{FSEEN=+localStorage.getItem('__rv_feed_seen')||0}catch(e){}
+if(document.documentElement.hasAttribute('data-rv-feed'))feed.hidden=false;   // 열어 둔 채 새로 고쳐졌다 — 접혔다 펴지지 않게 빈 창부터 띄운다 (자리는 머리의 __rv_prejs 가 먼저 비웠다)
 function feedLabel(){var u=feed.hidden?Math.max(0,FN-FSEEN):0;feedB.textContent='Agent 대화'+(u?' ('+u+')':'');feedB.classList.toggle('on',!feed.hidden);feedN.textContent=FN+'건 · 받기 전용'}
 function feedOpen(on){feed.hidden=!on;if(on){document.documentElement.setAttribute('data-rv-feed','');FSEEN=FN;feedL.scrollTop=feedL.scrollHeight}else document.documentElement.removeAttribute('data-rv-feed');
   try{localStorage.setItem('__rv_feed',on?'1':'0');localStorage.setItem('__rv_feed_seen',String(FSEEN))}catch(e){}feedLabel()}
 function feedHue(s){var h=0;for(var i=0;i<s.length;i++)h=(h*31+s.charCodeAt(i))%360;return h}
 function loadFeed(){fetch('/feed?after='+FN).then(function(r){return r.json()}).then(function(rows){
   if(rows.length&&rows[0].reset){rows.shift();feedL.textContent='';FN=0;FSEEN=0;feedLabel()}   // 기록 파일이 지워졌거나 새로 시작됐다 — 옛 줄을 비우고 처음부터 받는다
-  if(!rows.length)return;
+  if(!rows.length){if(!FN&&!feed.hidden){feed.hidden=true;document.documentElement.removeAttribute('data-rv-feed');feedLabel()}return}   // 열어 뒀는데 받을 말이 없다 — 빈 창과 빈 자리를 거둔다
   var first=FN===0,bottom=feedL.scrollHeight-feedL.scrollTop-feedL.clientHeight<60;
   rows.forEach(function(m){var d=document.createElement('div'),w=document.createElement('div'),b=document.createElement('b'),t=document.createElement('span'),x=document.createElement('p');
     d.className='m'+(m.kind==='q'?' q':m.kind==='e'?' e':'');w.className='w';b.textContent=m.agent||'Agent';b.style.color='hsl('+feedHue(m.agent||'')+',65%,70%)';
@@ -695,6 +698,7 @@ function loadFeed(){fetch('/feed?after='+FN).then(function(r){return r.json()}).
   else if(!feed.hidden){FSEEN=FN;try{localStorage.setItem('__rv_feed_seen',String(FSEEN))}catch(e){}if(bottom)feedL.scrollTop=feedL.scrollHeight}
   feedLabel()}).catch(function(){})}
 feedB.addEventListener('click',function(){feedOpen(feed.hidden)});
+loadFeed();
 document.getElementById('__rv_feedx').addEventListener('click',function(){feedOpen(false)});
 var CHREV=null;
 setInterval(function(){if(ok.disabled)return;fetch('/status').then(function(r){return r.json()}).then(function(r){setWatched(r.watched,r.working);setListeners(r.listeners);if(r.feed_rev!==FREV){FREV=r.feed_rev;loadFeed()}   // 새 판 안내 중에도 버튼 색은 계속 맞춘다 — 여기서 멈추면 감시가 돌아와도 회색이 굳는다
@@ -853,6 +857,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         body = md_to_html(DOC.read_text(encoding="utf-8")) if IS_MD else DOC.read_text(encoding="utf-8")
         ui = (UI.replace("__PRI_COLOR__", "#2f6bdc" if AGENT.lower() == "codex" else "#c96442").replace("__INITIAL__", json.dumps(INITIAL, ensure_ascii=False)).replace("__MTIME__", json.dumps(str(DOC.stat().st_mtime_ns)))
                 .replace("__AGENT__", html_escape(AGENT)).replace("__OWNER_LABEL__", json.dumps(OWNER_LABEL, ensure_ascii=False).replace("<", "\\u003c")).replace("__DELIVERY_LABEL__", ("Codex 자동 전달 연결" if THREAD and CODEX else "자동 전달 미연결 · 제출 저장 후 대화에서 알림 필요") if AGENT.lower() == "codex" else "").replace("__DOC_JSON__", json.dumps(str(DOC), ensure_ascii=False).replace("<", "\\u003c")).replace("__ISMD__", "true" if IS_MD else "false"))
+        body, n = re.subn(r"<head[^>]*>", lambda m: m.group(0) + PRE, body, count=1)
+        if not n: ui = PRE + ui
         body = body.replace("</body>", ui + "</body>", 1) if "</body>" in body else body + ui
         reply(self, 200, body, "text/html;charset=utf-8")
     def do_POST(self):
@@ -865,7 +871,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             base = self.headers.get("X-Base-Mtime")
             if base and not self.headers.get("X-Force") and base != str(DOC.stat().st_mtime_ns):   # 에이전트가 그 사이 고쳤다
                 return reply(self, 409, "그 사이 문서가 바뀌었습니다")
-            leak = next((m for m in ("__rv_bar", "__rv_pop", "__rv_pin", "__rv_tip", "__rv_js", "__rv_feed", "data-rv-note", "data-rv-changed") if m in raw), None)
+            leak = next((m for m in ("__rv_bar", "__rv_pop", "__rv_pin", "__rv_tip", "__rv_js", "__rv_pre", "__rv_feed", "data-rv-note", "data-rv-changed") if m in raw), None)
             if leak: return reply(self, 400, f"편집기 흔적({leak})이 섞여 들어와 저장하지 않았습니다 — 화면을 새로 고친 뒤 다시 시도하세요")
             bak = DOC.with_suffix(".html.bak")
             if not bak.exists(): bak.write_bytes(DOC.read_bytes())
