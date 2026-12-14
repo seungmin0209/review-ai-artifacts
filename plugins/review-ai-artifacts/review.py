@@ -774,11 +774,19 @@ def md_to_html(md):
                 out.append(f"<table><thead><tr>{th}</tr></thead><tbody>{body}</tbody></table>")
             continue
         if re.match(r"^\s*([-*+]|\d+\.)\s+", l):
-            ordered = bool(re.match(r"^\s*\d+\.", l)); items = []
+            ordered = bool(re.match(r"^\s*\d+\.", l)); items = []; base = len(l) - len(l.lstrip())
+            # 들여쓴(2칸 이상) 목록 줄은 바로 앞 항목의 하위 목록이다 — 평평하게 펴면 "1항 아래 각 호"가 항 번호를 차지한다. 한 단계만 지원
             while i < len(lines) and re.match(r"^\s*([-*+]|\d+\.)\s+", lines[i]):
-                items.append(re.sub(r"^\s*([-*+]|\d+\.)\s+", "", lines[i])); i += 1
-                while i < len(lines) and lines[i].startswith("  ") and not re.match(r"^\s*([-*+]|\d+\.)\s+", lines[i]): items[-1] += " " + lines[i].strip(); i += 1
-            tag = "ol" if ordered else "ul"; out.append(f"<{tag}>" + "".join(f"<li>{inl(x)}</li>" for x in items) + f"</{tag}>"); continue
+                txt = re.sub(r"^\s*([-*+]|\d+\.)\s+", "", lines[i]); sub = items and len(lines[i]) - len(lines[i].lstrip()) >= base + 2
+                if sub: items[-1][1].append(txt); items[-1][2] = "ol" if re.match(r"^\s*\d+\.", lines[i]) else "ul"
+                else: items.append([txt, [], "ul"])
+                i += 1
+                while i < len(lines) and lines[i].startswith("  ") and not re.match(r"^\s*([-*+]|\d+\.)\s+", lines[i]):
+                    if sub: items[-1][1][-1] += " " + lines[i].strip()
+                    else: items[-1][0] += " " + lines[i].strip()
+                    i += 1
+            tag = "ol" if ordered else "ul"
+            out.append(f"<{tag}>" + "".join(f"<li>{inl(x)}" + (f"<{t}>" + "".join(f"<li>{inl(y)}</li>" for y in s) + f"</{t}>" if s else "") + "</li>" for x, s, t in items) + f"</{tag}>"); continue
         if l.startswith(">"):
             buf = []
             while i < len(lines) and lines[i].startswith(">"): buf.append(lines[i].lstrip("> ").strip()); i += 1
