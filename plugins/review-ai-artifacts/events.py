@@ -12,6 +12,18 @@ import uuid
 
 def nfc(s): return unicodedata.normalize('NFC', str(s))   # macOS 한글 경로(NFD)와 제출 기록(NFC)을 같은 문서로 본다
 
+STALE_LOCK = 10   # 초. 잠금은 기록 한 줄을 쓰는 동안(밀리초)만 잡는다. 이보다 오래된 잠금은 쥔 프로세스가 죽고 남긴 것이다
+
+def reap(lock):
+    # 남은 잠금을 치운다. 여럿이 동시에 치우면 한쪽이 방금 새로 잡힌 잠금까지 지울 수 있어, 치우는 일도 한 번에 하나만 한다.
+    guard = lock.with_name(lock.name + '.reap')
+    try: guard.mkdir()
+    except FileExistsError: return
+    try:
+        if time.time() - lock.stat().st_mtime > STALE_LOCK: lock.rmdir()
+    except FileNotFoundError: pass
+    finally: guard.rmdir()
+
 @contextlib.contextmanager
 def locked(events):
     # A directory lock also works on Windows and across server/ack processes.
@@ -21,28 +33,41 @@ def locked(events):
         try:
             lock.mkdir(); break
         except FileExistsError:
+            reap(lock)
             if time.monotonic() >= deadline:
                 raise TimeoutError('제출 기록이 사용 중입니다. 잠시 후 다시 시도하세요.')
             time.sleep(.05)
     try:
         yield
     finally:
-        lock.rmdir()
+        with contextlib.suppress(FileNotFoundError): lock.rmdir()
 
-def read(events):
-    return [json.loads(line) for line in events.read_text(encoding='utf-8').splitlines() if line.strip()] if events.exists() else []
+def _lines(events):
+    # '\n' 으로만 나눈다. splitlines() 는 댓글에 붙여 넣은 U+2028 같은 글자에서도 줄을 갈라 멀쩡한 기록을 깨뜨린다.
+    return [l for l in events.read_text(encoding='utf-8', errors='surrogateescape').split('\n') if l.strip()] if events.exists() else []
+
+def _parse(line):
+    try: row = json.loads(line)
+    except ValueError: return None
+    return row if isinstance(row, dict) else None
+
+def read(events):   # 읽을 수 없는 줄 하나가 그 폴더의 제출을 전부 막지 않게 건너뛴다. 몇 줄인지는 broken() 이 센다 (--doctor 가 알린다)
+    return [r for r in map(_parse, _lines(events)) if r is not None]
+
+def broken(events):
+    return sum(_parse(l) is None for l in _lines(events))
 
 def update(events, event_id, **fields):
     with locked(events):
-        rows = read(events)
-        row = next((r for r in rows if r.get('id') == event_id), None)
+        lines = _lines(events)
+        i, row = next(((i, r) for i, r in enumerate(map(_parse, lines)) if r and r.get('id') == event_id), (None, None))
         if row is None:
             raise ValueError('제출 ID를 찾지 못했습니다.')
         row.update(fields)
+        lines[i] = json.dumps(row, ensure_ascii=False)   # 나머지 줄은 읽을 수 없는 줄까지 그대로 둔다
         tmp = events.with_name(events.name + '.tmp')
-        with tmp.open('w', encoding='utf-8') as f:
-            for r in rows:
-                f.write(json.dumps(r, ensure_ascii=False) + '\n')
+        with tmp.open('w', encoding='utf-8', errors='surrogateescape') as f:
+            f.writelines(l + '\n' for l in lines)
             f.flush(); os.fsync(f.fileno())
         os.replace(tmp, events)
         return row
@@ -64,8 +89,9 @@ def submit(events, doc, agent, source, payload, thread=None, executable=None, ow
                    ts=datetime.datetime.now().isoformat(timespec='seconds'), doc=str(doc),
                    agent=agent, source=source, status='new', thread_id=thread, owner=owner,
                    delivery='pending' if thread and executable else 'manual')
-        with events.open('a', encoding='utf-8') as f:
-            f.write(json.dumps(row, ensure_ascii=False) + '\n'); f.flush(); os.fsync(f.fileno())
+        data = events.read_bytes() if events.exists() else b''
+        with events.open('a', encoding='utf-8') as f:   # 쓰다 끊긴 줄에 이어 붙으면 이 제출까지 못 읽는다
+            f.write(('\n' if data and not data.endswith(b'\n') else '') + json.dumps(row, ensure_ascii=False) + '\n'); f.flush(); os.fsync(f.fileno())
     if not thread or not executable:
         return row
     message = (f'[review-ai-artifacts] 사용자 제출이 저장되었습니다. 이벤트 ID: {event_id}\n'

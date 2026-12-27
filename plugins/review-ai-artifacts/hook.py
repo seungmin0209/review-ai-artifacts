@@ -102,7 +102,7 @@ def launch(doc, agent, sid, cwd=None):
         if not line: break
         m = re.search(r"http://localhost:(\d+)/", line)
         if m: url = int(m.group(1)); break
-    return url or 8901
+    return url   # None 이면 띄우지 못한 것이다. 까닭은 server.log 에 남는다
 def serving(doc):
     """이 문서를 이미 서비스 중인 서버의 (포트, 소유 세션). 없으면 (None, None). 구형 서버는 소유가 없어 None 이다."""
     for p in range(8901, 8991):
@@ -117,12 +117,17 @@ def serving(doc):
     return None, None, False
 
 HTML_RE = re.compile(r"""(?<![\w./-])((?:~|\.{1,2})?/?[^\s'"`;|&<>()]*?\.(?:html?|md|markdown))(?=$|[\s'"`;|&<>)])""", re.I)
+def path_tokens(cmd):
+    """명령문에서 경로일 수 있는 조각: 맨 낱말 · 따옴표 안의 말(공백 포함) · 역슬래시로 공백을 이은 말. 실제로 있는 파일인지는 부르는 쪽이 본다."""
+    out = re.findall(r"""[^\s'"`;|&<>()]+""", cmd)
+    for q in "\"'": out += re.findall(rf"(?={q}([^{q}\n]{{1,1000}}){q})", cmd)   # 겹쳐 찾는다 — 앞에 짝 없는 따옴표가 있어도 뒤의 경로를 놓치지 않는다
+    return out + [re.sub(r"\\(.)", r"\1", m) for m in re.findall(r"""(?:\\.|[^\s'"`;|&<>()\\])+""", cmd) if "\\" in m]
 def candidates_from_command(cmd, cwd):
-    out = []
-    for m in HTML_RE.findall(cmd or ""):
+    out = []; cmd = cmd or ""
+    for m in HTML_RE.findall(cmd) + [t for t in path_tokens(cmd) if t.lower().endswith(ART_EXT)]:
         p = pathlib.Path(os.path.expanduser(m)); p = p if p.is_absolute() else pathlib.Path(cwd or ".") / p
         try:
-            if p.is_file() and time.time() - p.stat().st_mtime <= RECENT: out.append(p.resolve())
+            if p.is_file() and time.time() - p.stat().st_mtime <= RECENT and is_artifact(p.resolve()): out.append(p.resolve())
         except OSError: pass
     return sorted(set(out), key=lambda p: p.stat().st_mtime, reverse=True)
 
@@ -130,7 +135,7 @@ def dirs_from_tool(tool, ti, cwd):
     """이 세션이 실제로 건드린 디렉터리. 안전망은 워크스페이스 전체가 아니라 여기만 본다."""
     out = set()
     if tool == "Bash":
-        for m in re.findall(r"""[^\s'"`;|&<>()]+""", ti.get("command", "") or ""):
+        for m in path_tokens(ti.get("command", "") or ""):
             q = pathlib.Path(os.path.expanduser(m))
             q = q if q.is_absolute() else pathlib.Path(cwd or ".") / q
             try:
@@ -208,6 +213,8 @@ def instruct(event, doc, cfg, agent, sid):
                  f"물러서지 말고 **지금 바로 아래 Monitor 를 걸어 이어받아라** — 걸지 않으면 사용자는 회색(감시 꺼짐) 화면을 보고 제출이 유실된다. "
                  f"heartbeat 는 듣기 시작하는 것일 뿐이라 `--close` 도 재시작도 필요 없다. 규약: {skill}")
     port = port or launch(doc, agent, sid, os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+    if not port:
+        emit(event, f"{lead} '{doc.name}' 의 편집기를 띄우지 못했다. 사용자에게 주소를 알리지 말고, `{PY} \"{rv}\" \"{doc}\" --agent {agent} --session {sid}` 를 직접 실행해 까닭을 본다(기록: {CFG_DIR / 'server.log'}). 규약: {skill}")
     emit(event, f"{lead} '{doc.name}' 을 편집·댓글 화면으로 띄웠다: http://localhost:{port}/ . 사용자에게 이 주소와 \"이중클릭으로 고치고 우클릭으로 댓글, 끝나면 [검토 제출]\" 을 한 줄로 알려라. "
          f"**지금 바로 Monitor 를 걸어라(Claude Code)** — 걸지 않으면 사용자가 제출해도 이 세션은 깨어나지 않는다. 다른 세션의 제출은 owner 필터로 걸러진다. label 은 이 세션을 알아볼 이름으로 바꿔도 된다 — fork 로 갈라져 둘이 함께 지켜보면 화면에 이 이름이 제출 대상 선택칸으로 뜬다. timeout_ms 는 도구 상한인 1800000(30분) — **만료 알림이 오면 다른 일보다 먼저 같은 명령으로 다시 건다.** 시작할 때 밀린 제출을 먼저 알리므로 공백에 들어온 것도 잡힌다:\n"
          f"  Monitor(description=\"{doc.name} 제출 감시\", timeout_ms=1800000, command=\"{monitor_cmd(doc, sid, port, f"{pathlib.Path(os.getcwd()).name} · {sid[:8]}")}\")\n"

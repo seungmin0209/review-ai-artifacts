@@ -72,13 +72,16 @@ if A.doctor:
             if sk.connect_ex(("127.0.0.1", port)) != 0: continue
         try:
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1) as r: h = json.load(r)
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/status", timeout=1) as r: st = json.load(r)
         except Exception: continue
         if not h.get("doc"): continue
-        live += 1
+        live += 1; why = []
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/status", timeout=1) as r: st = json.load(r)
+        except Exception: st = {}; why.append("상태(/status)를 읽지 못했다 — 화면이 대기 건수와 반영 완료를 보여 주지 못한다")   # 여기서 건너뛰면 가장 아픈 서버가 목록에서 빠진다
         doc = pathlib.Path(h["doc"]); evs = doc.parent / "_review_events.jsonl"
-        pend = [r for r in review_events.read(evs) if nfc(r.get("doc", "")) == nfc(doc) and r.get("status") == "new"] if evs.exists() else []
-        why = []
+        try: pend = [r for r in review_events.read(evs) if nfc(r.get("doc", "")) == nfc(doc) and r.get("status") == "new"]; torn = review_events.broken(evs)
+        except OSError as e: pend, torn = [], 0; why.append(f"제출 기록을 열지 못했다 — {e}")
+        if torn: why.append(f"제출 기록에 읽을 수 없는 줄 {torn}개 — 쓰다 끊긴 제출일 수 있다: {evs}")
         if pend and not h.get("watched") and not h.get("working"):
             why.append(f"제출 {len(pend)}건이 아무에게도 가지 않았다 — 이 문서를 지켜보는 세션이 없다")
         if pend and doc.exists():   # 문서는 고쳐졌는데 제출은 new 로 남아 있다 = 반영해 놓고 --ack 를 빠뜨렸다
@@ -95,12 +98,12 @@ if A.doctor:
     print(f"\n편집기 {live}개 · 손봐야 할 곳 {bad}개" if live else "떠 있는 편집기가 없습니다")
     sys.exit(1 if bad else 0)
 if not A.doc: raise SystemExit("HTML 파일 경로를 준다")
-DOC = pathlib.Path(A.doc).resolve(); assert A.close or (DOC.is_file() and DOC.suffix.lower() in (".html", ".htm", ".md", ".markdown")), "HTML 또는 md 파일 하나를 준다"   # --close 는 파일이 지워진 뒤에도 서버를 내릴 수 있어야 한다
+DOC = pathlib.Path(A.doc).resolve(); assert A.close or A.ack or (DOC.is_file() and DOC.suffix.lower() in (".html", ".htm", ".md", ".markdown")), "HTML 또는 md 파일 하나를 준다"   # --close · --ack 는 파일이 지워지거나 이름이 바뀐 뒤에도 돼야 한다
 
 def pick_port(doc, want=None):
     """문서별 고정 포트. 이미 그 포트에 같은 문서가 떠 있으면 (port, True). 다른 문서가 쓰고 있으면 다음 빈 포트."""
     import socket, urllib.request, zlib
-    start = want or 8901 + zlib.crc32(str(doc).encode()) % 90
+    start = want or 8901 + zlib.crc32(nfc(doc).encode()) % 90
     order = [start] + [p for p in list(range(start, 8991)) + list(range(8901, start)) if p != start]   # --port 로 8901~8990 밖을 찍었을 때 그 자리가 목록에서 빠져 조용히 다른 포트에 뜨곤 했다
     busy = []
     for p in order:   # 빈 포트에서 멈추지 않고 전 구간을 본다 — --port 로 다른 자리에 떠 있는 같은 문서도 찾아야 한다
@@ -124,7 +127,7 @@ if THREAD:
     THREAD = str(uuid.UUID(THREAD))  # Exact session only; never route by display name or --last.
 if A.ack:
     row = next((r for r in review_events.read(EVENTS) if r.get("id") == A.ack), None)
-    if row is None or nfc(row.get("doc", "")) != nfc(DOC): raise SystemExit("이 문서의 제출 ID가 아닙니다")   # 상대 경로는 cwd(한글 폴더면 NFD)로 풀린다 — 제출 기록은 NFC
+    if row is None or (nfc(row.get("doc", "")) != nfc(DOC) and pathlib.Path(row.get("doc", "")).exists()): raise SystemExit("이 문서의 제출 ID가 아닙니다")   # 상대 경로는 cwd(한글 폴더면 NFD)로 풀린다 — 제출 기록은 NFC. 기록된 문서가 이제 없으면 이름이 바뀐 것으로 보고 받는다
     fields = dict(status="done", result=A.result)
     if A.changes:
         try: items = json.loads(A.changes)
@@ -182,9 +185,9 @@ if A.takeover:
         try:
             with urllib.request.urlopen(f"http://127.0.0.1:{p}/doc", timeout=0.3) as r: other = nfc(r.read().decode("utf-8", "replace"))
         except Exception: continue
-        if other != nfc(DOC) and pathlib.Path(other).parent == DOC.parent and stem(other) == stem(DOC):
+        if other != nfc(DOC) and nfc(pathlib.Path(other).parent) == nfc(DOC.parent) and stem(other) == stem(DOC):
             print(f"같은 문서의 다른 판이 떠 있다: 포트 {p} {pathlib.Path(other).name} — 사용자는 이쪽에서 제출할 수 있다. 같이 --takeover 하라", flush=True)
-    moved = [r["id"] for r in review_events.read(EVENTS) if r.get("doc") == str(DOC) and r.get("status") == "new" and r.get("owner") != A.session]
+    moved = [r["id"] for r in review_events.read(EVENTS) if nfc(r.get("doc", "")) == nfc(DOC) and r.get("status") == "new" and r.get("owner") != A.session]
     for i in moved: review_events.update(EVENTS, i, owner=A.session)   # 옛 주인 앞으로 묻힌 제출을 이 세션 Monitor 가 시작할 때 집게 한다
     if moved: print(f"미처리 제출 {len(moved)}건을 이 세션 앞으로 돌렸다: {' '.join(moved)}", flush=True)
     if ALREADY: kill_port(PORT, "이어받기"); ALREADY = False
@@ -229,7 +232,7 @@ def recent_changes():
 
 
 def feed_rows():
-    try: lines = FEED.read_text(encoding="utf-8").splitlines()
+    try: lines = FEED.read_text(encoding="utf-8").split("\n")   # splitlines() 는 U+2028 에서도 줄을 가른다
     except OSError: return []
     out = []
     for line in lines:
@@ -314,7 +317,8 @@ body{padding-top:50px!important}
 <script id="__rv_js">
 (function(){
 Array.from(document.body.children).forEach(function(x){if(String(x.id||'').indexOf('__rv_')!==0)x.setAttribute('data-rv-orig','')});   // 편집기 요소는 제외 — 표식이 붙으면 저장 때 걸러지지 않는다
-var dirty=false,submitted=false,orig=new Map(),notes=[],INITIAL=__INITIAL__,ISMD=__ISMD__,requestId=null,lastEvent=null,STALE=false;   // STALE: 에이전트가 새 판을 올렸지만 내 수정이 있어 불러오지 않은 상태
+document.querySelectorAll('details').forEach(function(d){d.setAttribute('data-rv-open',d.open?'1':'')});   // 읽으려고 펼친 부록이 펼친 채로 저장되지 않게 처음 상태를 적어 둔다
+var dirty=false,submitted=false,orig=new Map(),NOW=new Map(),notes=[],INITIAL=__INITIAL__,ISMD=__ISMD__,requestId=null,lastEvent=null,STALE=false;   // STALE: 에이전트가 새 판을 올렸지만 내 수정이 있어 불러오지 않은 상태
 // [저장] 버튼은 숨겨 둔다 — 제출·마무리가 저장을 포함한다. Cmd+S 로만 남긴다
 var bar=document.getElementById('__rv_bar'),st=document.getElementById('__rv_st'),btn=document.getElementById('__rv_save'),ok=document.getElementById('__rv_ok'),fresh=document.getElementById('__rv_fresh'),AGENT='__AGENT__';
 fresh.addEventListener('click',function(){if(notes.length||dirty){if(!confirm('지금 화면의 수정과 댓글이 사라집니다. 새 판을 불러올까요?'))return}location.reload()});
@@ -345,15 +349,19 @@ function flatten(t){   // contenteditable 이 붙으면 white-space 가 pre-wrap
   if(/^(PRE|TEXTAREA|CODE)$/.test(t.tagName)||/^pre/.test(ws)||ws==='break-spaces')return;   // 줄바꿈이 뜻을 가지는 자리는 건드리지 않는다
   var w=document.createTreeWalker(t,NodeFilter.SHOW_TEXT),n;
   while(n=w.nextNode())if(n.nodeValue.indexOf('\n')>=0)n.nodeValue=n.nodeValue.replace(/[ \t]*\n[ \t]*/g,' ')}
-document.addEventListener('dblclick',function(e){var t=target(e);if(!t)return;e.preventDefault();
-  flatten(t);
-  if(!orig.has(t))orig.set(t,t.innerText);
-  if(!H0.has(t))H0.set(t,t.innerHTML);   // 고치는 중 다시 이중클릭해도 처음 상태를 지킨다
-  if(t.tagName==='A'){t.dataset.rvHref=t.getAttribute('href');t.removeAttribute('href')}
+// 고친 글은 고친 그 자리에서 읽어 둔다(NOW). 제출할 때 읽으면 접힌 부록·넘긴 장의 innerText 가 빈 글이나 줄바꿈 없는 글로 나와, 고친 문장이 지운 것으로 전달된다(2026-12-27)
+function snap(t){orig.forEach(function(v,el){if(el===t||el.contains(t))NOW.set(el,el.innerText)})}
+function seen(el){return el.isConnected&&(el.checkVisibility?el.checkVisibility({visibilityProperty:true,checkVisibilityCSS:true}):el.getClientRects().length>0)}
+document.addEventListener('dblclick',function(e){var t=target(e);if(!t)return;
+  for(var x=t;x;x=x.parentElement)if(x===document.activeElement&&H0.has(x))return;   // 이미 고치는 중이다 — 이중클릭은 낱말 선택이다
+  e.preventDefault();flatten(t);
+  if(!orig.has(t)){orig.set(t,t.innerText);NOW.set(t,t.innerText)}
+  if(!H0.has(t))H0.set(t,{h:t.innerHTML,t:t.innerText});
+  if(t.tagName==='A'&&t.hasAttribute('href')){t.dataset.rvHref=t.getAttribute('href');t.removeAttribute('href')}
   t.setAttribute('contenteditable','plaintext-only');shield(t,false);t.focus();
-  t.addEventListener('input',function(){dirty=true;btn.disabled=false;st.textContent=ISMD?'수정됨 — 제출하면 원문에 반영':'수정됨 — 제출하면 파일에 함께 저장됩니다'},{once:true});
+  t.addEventListener('input',function(){dirty=true;btn.disabled=false;st.textContent=EDITED},{once:true});
   t.addEventListener('blur',function(){t.removeAttribute('contenteditable');unshield(t);brify(t);if(t.dataset.rvHref!==undefined){t.setAttribute('href',t.dataset.rvHref);delete t.dataset.rvHref}
-    var h0=H0.get(t);H0.delete(t);if(h0!==undefined&&h0!==t.innerHTML){UNDO.push({el:t,a:h0,b:t.innerHTML});REDO.length=0}},{once:true});
+    snap(t);var h0=H0.get(t);H0.delete(t);if(h0&&h0.h!==t.innerHTML){UNDO.push({el:t,a:h0,b:{h:t.innerHTML,t:t.innerText}});REDO.length=0}},{once:true});
 },true);
 // 실행취소 — 편집이 끝나면(blur) contenteditable 을 떼고 줄바꿈을 <br> 로 바꾸므로 브라우저의 실행취소 기록이 사라진다.
 // 그래서 끝난 수정은 요소 단위로 직접 쌓아 Cmd/Ctrl+Z 로 되돌리고 Shift+Z·Ctrl+Y 로 다시 실행한다(2026-11-27 승민).
@@ -361,7 +369,7 @@ document.addEventListener('dblclick',function(e){var t=target(e);if(!t)return;e.
 // ponytail: 글자 수정만 되돌린다. 댓글은 마커의 ✕ 로 지운다. innerHTML 을 통째로 갈아 끼우므로 그 요소 '안쪽' 자식에 단 댓글의 마커는 떨어진다(댓글 자체는 제출된다)
 var UNDO=[],REDO=[],H0=new Map();
 function stepEdit(from,to,k,word){var u=from.pop();if(!u){st.textContent=word+'할 수정이 없습니다';return}
-  u.el.innerHTML=u[k];to.push(u);dirty=true;btn.disabled=false;refreshPins();u.el.scrollIntoView({block:'nearest'});
+  u.el.innerHTML=u[k].h;NOW.set(u.el,u[k].t);if(seen(u.el))snap(u.el);to.push(u);dirty=true;btn.disabled=false;refreshPins();u.el.scrollIntoView({block:'nearest'});
   st.textContent='수정 '+word+' — 남은 실행취소 '+UNDO.length+'건'}
 document.addEventListener('keydown',function(e){if(!(e.metaKey||e.ctrlKey)||e.altKey)return;
   var z=e.code==='KeyZ'||/^z$/i.test(e.key),y=e.code==='KeyY'||/^y$/i.test(e.key);if(!z&&!y)return;   // 한글 자판에서는 key 가 'ㅋ' 으로 온다 — code 로도 본다
@@ -520,13 +528,15 @@ function refreshPins(){pins.forEach(function(p,el){if(!notes.some(function(x){re
 function closePop(){var d=document.getElementById('__rv_pop');if(d)d.remove();document.querySelectorAll('[data-rv-target]').forEach(function(x){x.removeAttribute('data-rv-target')});var s=window.getSelection();if(s)s.removeAllRanges()}
 function brify(el){var w=document.createTreeWalker(el,NodeFilter.SHOW_TEXT),nodes=[];while(w.nextNode())if(w.currentNode.nodeValue.indexOf('\n')>=0)nodes.push(w.currentNode);
   nodes.forEach(function(n){var parts=n.nodeValue.split('\n'),f=document.createDocumentFragment();parts.forEach(function(p,i){if(i)f.appendChild(document.createElement('br'));if(p)f.appendChild(document.createTextNode(p))});n.parentNode.replaceChild(f,n)})}
-function edits(){var out=[];orig.forEach(function(before,el){var after=el.innerText;if(before!==after)out.push({path:path(el),before:before.trim(),after:after.trim()})});return out}
+function edits(){var a=document.activeElement;if(a&&a.isContentEditable)a.blur();   // 고치던 글도 끝낸 것으로 읽는다
+  var out=[];orig.forEach(function(before,el){var after=NOW.get(el);if(before!==after)out.push({path:path(el),before:before.trim(),after:after.trim()})});return out}
 function serialize(){orig.forEach(function(v,el){brify(el)});   // 편집한 요소의 줄바꿈을 <br> 로 (blur 를 놓친 경우 대비)
   var c=document.documentElement.cloneNode(true);
   c.querySelectorAll('#__rv_pre,#__rv_prejs,#__rv_css,#__rv_bar,#__rv_js,#__rv_pop,#__rv_tip,.__rv_pin,#__rv_feed').forEach(function(x){x.remove()});   // 핀은 클래스라 id 목록에서 빠져 파일에 박히곤 했다 (댓글 원문이 title 로 남는다)
   Array.from(c.querySelector('body').children).forEach(function(x){if(!x.hasAttribute('data-rv-orig'))x.remove()});    // 확장·스크립트가 끼운 것. 속성을 지우기 전에 판정한다
   c.querySelectorAll('mark[data-rv-mark]').forEach(function(m){m.replaceWith(document.createTextNode(m.textContent))});
   c.querySelectorAll('[contenteditable]').forEach(function(x){x.removeAttribute('contenteditable')});
+  c.querySelectorAll('details[data-rv-open]').forEach(function(d){d.toggleAttribute('open',!!d.getAttribute('data-rv-open'))});
   c.querySelectorAll('*').forEach(function(x){Array.from(x.attributes).forEach(function(a){if(a.name.indexOf('data-rv-')===0){if(a.name==='data-rv-href')x.setAttribute('href',a.value);x.removeAttribute(a.name)}})});
   c.removeAttribute('data-theme');c.removeAttribute('data-rv-feed');return '<!doctype html>'+c.outerHTML}
 function post(url,body,type,extra){var h={'Content-Type':type};for(var k in (extra||{}))h[k]=extra[k];
@@ -569,14 +579,15 @@ function submit(btnEl,final){if(btnEl.disabled)return;
   .then(function(){return post('/confirm',JSON.stringify(ev),'application/json')})
   .then(function(t){if(!ev.conflict)return t;   // 옛 판 위에서 제출했다 — 지금 파일(새 판)을 기준으로 삼아, 에이전트가 이 수정을 얹은 다음 판이 나올 때 새로 고친다
     return fetch('/mtime').then(function(r){return r.text()}).then(function(m){MT=m;STALE=false;fresh.hidden=true;return t})})
-  .then(function(t){lastEvent=JSON.parse(t);submitted=true;marks.hidden=true;setMarks(false);CH=[];CHL=[];PIN=false;showStatus(lastEvent);requestId=null;notes=[];document.querySelectorAll('[data-rv-note]').forEach(function(x){x.removeAttribute('data-rv-note')});
-    document.querySelectorAll('mark[data-rv-mark]').forEach(function(m){m.replaceWith(document.createTextNode(m.textContent))});pins.forEach(function(p){p.remove()});pins.clear();orig.forEach(function(v,el){orig.set(el,el.innerText)});dirty=false;btn.disabled=true;finVis()}).catch(function(e){st.textContent='제출 확인 실패 · 입력 보존됨: '+e}).finally(function(){busyOff(__t0)})}
+  .then(function(t){lastEvent=JSON.parse(t);submitted=true;marks.hidden=true;setMarks(false);CH=[];CHL=[];PIN=false;requestId=null;notes=[];document.querySelectorAll('[data-rv-note]').forEach(function(x){x.removeAttribute('data-rv-note')});
+    document.querySelectorAll('mark[data-rv-mark]').forEach(function(m){m.replaceWith(document.createTextNode(m.textContent))});pins.forEach(function(p){p.remove()});pins.clear();orig.forEach(function(v,el){orig.set(el,NOW.get(el))});dirty=false;btn.disabled=true;finVis();showStatus(lastEvent)}).catch(function(e){st.textContent='제출 확인 실패 · 입력 보존됨: '+e}).finally(function(){busyOff(__t0)})}
 ok.addEventListener('click',function(){submit(ok,false)});
 fin.addEventListener('click',function(){submit(fin,true)});
 function finVis(){fin.hidden=notes.length>0}   // 댓글이 있으면 '마무리'가 아니다 — 제출만 남긴다
-// 제출 버튼에 커서를 올리면 어느 세션으로 가는지 보인다
+// 제출 버튼에 커서를 올리면 어느 세션으로 가는지 보인다. 서버가 보내는 규칙(/confirm)과 같게 고른다: 고른 세션 → 띄운 세션 → 그 세션이 끊겼으면 이어받아 듣고 있는 세션
+function dest(){var r=LIST.filter(function(x){return SEL?x.session===SEL:x.self})[0]||LIST[0];return !r||r.self?{to:OWNER_LABEL,why:'이 문서를 띄운 세션으로만 갑니다'}:{to:r.label,why:SEL?'선택칸에서 고른 세션으로 갑니다':'띄운 세션이 끊겨, 이어받은 이 세션으로 갑니다'}}
 ok.addEventListener('mouseenter',function(){tipOff();TIP=document.createElement('div');TIP.id='__rv_tip';TIP.__for=ok;
-  TIP.innerHTML='<b>제출 대상 세션</b>'+String(OWNER_LABEL).replace(/</g,'&lt;')+'<i>'+AGENT+' · 이 문서를 띄운 세션으로만 갑니다</i>';
+  var to=dest();TIP.innerHTML='<b>제출 대상 세션</b>'+String(to.to).replace(/</g,'&lt;')+'<i>'+AGENT+' · '+to.why+'</i>';
   var r=ok.getBoundingClientRect();TIP.style.top=(r.bottom+window.scrollY+8)+'px';TIP.style.left=(r.left+window.scrollX)+'px';TIP.style.borderColor='#c96442';document.body.appendChild(TIP)});
 ok.addEventListener('mouseleave',tipOff);
 document.addEventListener('keydown',function(e){if((e.metaKey||e.ctrlKey)&&e.key==='s'){e.preventDefault();if(!ISMD)save().catch(function(){});else st.textContent='md 는 제출하면 에이전트가 원문에 반영합니다'}if(e.key==='Escape')closePop()});
@@ -585,10 +596,18 @@ window.addEventListener('resize',function(){pins.forEach(function(p,el){pin(el)}
 setInterval(function(){pins.forEach(function(p,el){var r=el.isConnected&&el.getClientRects().length?el.getBoundingClientRect():null;
   if(!r||(!r.width&&!r.height)){p.style.display='none';return}p.style.display='';pin(el)})},400);
 window.addEventListener('beforeunload',function(e){if(dirty||notes.length){e.preventDefault();e.returnValue=''}});
-function showStatus(r){
+// 상태줄은 하나를 둘이 쓴다: 지금 하는 일(고른 곳·댓글·수정)의 안내와, 2초마다 오는 서버 상태. 하는 일이 있으면 그 안내가 먼저이고, 제출이 전달되지 않았다는 경고만 그 위에 뜬다.
+var EDITED=ISMD?'수정됨 — 제출하면 원문에 반영':'수정됨 — 제출하면 파일에 함께 저장됩니다',REMOTE=null,DONE=null;   // REMOTE: 서버 상태로 마지막에 쓴 문구 · DONE: 이미 보여 준 완료
+function local(){return PICK.length?PICK.length+'곳 선택됨 — 우클릭하면 한 번에 댓글을 답니다':notes.length?'댓글 '+notes.length+'개 (제출 전)':dirty?EDITED:''}
+function pollStatus(r){var m=local(),warn=r.pending_count&&((r.watched===false&&!r.working)||(AGENT==='Codex'&&!/^(queued|pending)$/.test(r.delivery||'')));
+  if(!m||warn)return showStatus(r);
+  document.getElementById('__rv_copy').hidden=true;if(st.textContent===REMOTE)st.textContent=m}
+function showStatus(r){paintStatus(r);REMOTE=st.textContent}
+function paintStatus(r){
   var copy=document.getElementById('__rv_copy'),AG='__AGENT__';
   if(STALE)return;   // 새 판 안내가 우선이다
-  if(r.status==='done'&&!r.pending_count){copy.hidden=true;fresh.hidden=true;if(!CH.length)showChanges();   // 뒤에 아직 안 본 제출이 남아 있으면 '반영 완료' 가 아니다
+  if(r.status==='done'&&!r.pending_count){copy.hidden=true;fresh.hidden=true;   // 뒤에 아직 안 본 제출이 남아 있으면 '반영 완료' 가 아니다
+    var k=r.id+'|'+r.result;if(k===DONE)return;DONE=k;if(!CH.length)showChanges();   // 완료는 한 번만 알린다. 2초마다 다시 쓰면 그 뒤의 안내와 말풍선을 계속 지운다
     st.textContent=r.result||'반영 완료';st.title=st.textContent;return}
   if(r.pending_count>1){
     if(r.watched===false&&!r.working){st.innerHTML='<span class="warn">제출 '+r.pending_count+'건이 아직 전달되지 않았습니다 — 지금 이 문서를 지켜보는 '+AG+' 세션이 없습니다. 대화창에 알려 주세요 (오른쪽 버튼으로 문구 복사)</span>';copy.hidden=false;return}
@@ -615,11 +634,11 @@ function setWatched(w,working){working=!!working;if(w===WATCHED&&working===WORKI
   if(off&&!st.textContent)st.innerHTML='<span class="warn">'+AGENT+' 세션 미연결 — 제출은 저장되지만 알려야 반영됩니다</span>';
   if(!off&&st.textContent.indexOf('미연결')>=0)st.textContent=''}
 var PIN=false;   // [변경사항 확인] 을 눌러 테두리를 고정했는가
-function setMarks(on){CH.forEach(function(el){if(on)el.setAttribute('data-rv-changed','');else el.removeAttribute('data-rv-changed')});if(!on)tipOff()}
+function setMarks(on){CH.forEach(function(el){if(on)el.setAttribute('data-rv-changed','');else el.removeAttribute('data-rv-changed')});if(!on)chgTipOff()}
 function headEl(){var c=document.querySelectorAll('h1,h2,header');for(var i=0;i<c.length;i++)if(!ours(c[i]))return c[i];
   return document.querySelector('main,article')||document.body.firstElementChild}
 var CHL=[];   // 서버가 준 변경 목록. 자리는 볼 때마다 다시 찾는다 — 시제품·장표처럼 화면을 바꿔 그리는 문서는 처음 찾은 요소가 사라지고 다른 화면의 자리가 새로 생긴다
-function showChanges(){fetch('/changes').then(function(r){return r.json()}).then(function(list){CHL=list;locate();marks.classList.remove('on');PIN=false;CUR=-1;navShow(false);tipOff()}).catch(function(){})}
+function showChanges(){fetch('/changes').then(function(r){return r.json()}).then(function(list){CHL=list;locate();marks.classList.remove('on');PIN=false;CUR=-1;navShow(false);chgTipOff()}).catch(function(){})}
 function locate(){
   setMarks(false);CH.forEach(function(el){delete el.__rvWhat});CH=[];
   var miss=0;
@@ -663,6 +682,7 @@ document.addEventListener('keydown',function(e){   // 고정된 동안에만. �
   e.preventDefault();goTo(CUR+(e.shiftKey?-1:1))});
 var TIP=null;
 function tipOff(){if(TIP){TIP.remove();TIP=null}}
+function chgTipOff(){if(TIP&&TIP.__for!==ok)tipOff()}   // 변경 표시를 갱신할 때 제출 버튼의 말풍선까지 지우지 않는다
 function tipFor(el){   // 마우스로도, 화살표 이동으로도 같은 말풍선을 쓴다
   if(!el||!el.__rvWhat)return;
   tipOff();var cs=el.__rvWhat;TIP=document.createElement('div');TIP.id='__rv_tip';TIP.__for=el;
@@ -703,7 +723,9 @@ document.getElementById('__rv_feedx').addEventListener('click',function(){feedOp
 var CHREV=null;
 setInterval(function(){if(ok.disabled)return;fetch('/status').then(function(r){return r.json()}).then(function(r){setWatched(r.watched,r.working);setListeners(r.listeners);if(r.feed_rev!==FREV){FREV=r.feed_rev;loadFeed()}   // 새 판 안내 중에도 버튼 색은 계속 맞춘다 — 여기서 멈추면 감시가 돌아와도 회색이 굳는다
 if(STALE)return;if(CHREV===null){CHREV=r.chg_rev}else if(r.chg_rev!==CHREV){CHREV=r.chg_rev;showChanges()}   // 반영이 새로 기록됐다 — 문서가 그대로여도 변경 표시는 갱신해야 한다
-if(r.id||r.pending_count){lastEvent=r;showStatus(r)}}).catch(function(){})},2000);
+if(r.id||r.pending_count){lastEvent=r;pollStatus(r)}}).catch(function(){})},2000);
+try{JSON.parse(sessionStorage.getItem('__rv_open')||'[]').forEach(function(p){var d=document.querySelector(p);if(d)d.open=true})}catch(e){}   // 새 판을 불러오기 전에 펼쳐 둔 부록
+try{sessionStorage.removeItem('__rv_open')}catch(e){}
 try{var __y=sessionStorage.getItem('__rv_y');if(__y!==null){sessionStorage.removeItem('__rv_y');addEventListener('load',function(){scrollTo(0,+__y)})}}catch(e){}
 var MT=__MTIME__;setInterval(function(){fetch('/mtime').then(function(r){return r.text()}).then(function(m){if(m===MT)return;
   // 댓글 팝업의 textarea 는 contentEditable 이 아니라 activeElement 검사에 걸리지 않는다.
@@ -712,7 +734,7 @@ var MT=__MTIME__;setInterval(function(){fetch('/mtime').then(function(r){return 
   if(dirty||notes.length||__pop||(document.activeElement&&document.activeElement.isContentEditable)){
     STALE=true;fresh.hidden=false;
     st.textContent='__AGENT__ 가 새 판을 올렸습니다 — 작업 중이라 불러오지 않았습니다. 준비되시면 [새 판 불러오기] 를 누르세요 ([제출] 하면 지금 수정도 함께 반영됩니다)';return}
-  try{sessionStorage.setItem('__rv_y',String(scrollY))}catch(e){}
+  try{sessionStorage.setItem('__rv_y',String(scrollY));sessionStorage.setItem('__rv_open',JSON.stringify(Array.from(document.querySelectorAll('details[data-rv-open=""][open]')).map(path)))}catch(e){}
   location.reload()}).catch(function(){})},2000);
 })();
 </script>
@@ -744,12 +766,14 @@ def md_to_html(md):
     """md → 보기용 HTML. 원문 복원용이 아니다 — 수정은 제출 이벤트(before/after)로 에이전트가 원문에 반영한다."""
     import html as H
     def inl(s):
-        s = H.escape(s, quote=False)
+        code = []   # 인라인 코드를 먼저 빼 둔다. 그 안의 * 와 [ ] 는 서식이 아니다
+        s = re.sub(r"(`+)(.+?)(?<!`)\1(?!`)", lambda m: code.append(m.group(2)) or f"\0{len(code) - 1}\0", s)
+        s = re.sub(r"&lt;br\s*/?&gt;", "<br>", H.escape(s, quote=False), flags=re.I)
         s = re.sub(r"!\[([^\]]*)\]\(([^)]+)\)", r'<img alt="\1" src="\2">', s)
         s = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", r'<a href="\2">\1</a>', s)
-        s = re.sub(r"`([^`]+)`", r"<code>\1</code>", s)
-        s = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", s); s = re.sub(r"(?<!\*)\*(?!\*)(.+?)\*(?!\*)", r"<i>\1</i>", s)
-        return s
+        s = re.sub(r"\*\*(?=\S)(.+?)(?<=\S)\*\*", r"<b>\1</b>", s); s = re.sub(r"(?<!\*)\*(?=[^\s*])(.+?)(?<=[^\s*])\*(?!\*)", r"<i>\1</i>", s)   # 별표 안쪽이 빈칸이면 곱셈 기호다
+        return re.sub("\0(\\d+)\0", lambda m: "<code>" + H.escape(code[int(m.group(1))], quote=False) + "</code>", s)
+    LI, FENCE = r"^\s*([-*+]|\d+[.)])\s+", r"^(`{3,}(?=[^`]*$)|~{3,})"
     lines = md.splitlines()
     if sum(1 for l in lines if l.strip()) <= 3 and len(md) > 1500:   # 블록 구분 없이 한 줄로 쓰인 md — 표식 앞에서 나눈다
         md = re.sub(r"\s(?=#{1,6}\s)", "\n\n", md); md = re.sub(r"\s-\s(?=\S)", "\n- ", md); md = re.sub(r"\s(?=\|[^|]+\|)", "\n", md, count=1)
@@ -757,9 +781,10 @@ def md_to_html(md):
     out, i = [], 0
     while i < len(lines):
         l = lines[i]
-        if l.startswith("```"):
+        m = re.match(FENCE, l)
+        if m:
             j = i + 1; buf = []
-            while j < len(lines) and not lines[j].startswith("```"): buf.append(lines[j]); j += 1
+            while j < len(lines) and not lines[j].startswith(m.group(1)): buf.append(lines[j]); j += 1
             out.append("<pre><code>" + H.escape("\n".join(buf)) + "</code></pre>"); i = j + 1; continue
         m = re.match(r"^(#{1,6})\s+(.*)", l)
         if m: out.append(f"<h{len(m.group(1))}>{inl(m.group(2))}</h{len(m.group(1))}>"); i += 1; continue
@@ -773,27 +798,27 @@ def md_to_html(md):
                 th = "".join(f"<th>{inl(c)}</th>" for c in rows[0]); body = "".join("<tr>" + "".join(f"<td>{inl(c)}</td>" for c in r) + "</tr>" for r in rows[1:])
                 out.append(f"<table><thead><tr>{th}</tr></thead><tbody>{body}</tbody></table>")
             continue
-        if re.match(r"^\s*([-*+]|\d+\.)\s+", l):
-            ordered = bool(re.match(r"^\s*\d+\.", l)); items = []; base = len(l) - len(l.lstrip())
+        if re.match(LI, l):
+            num = re.match(r"^\s*(\d+)[.)]", l); items = []; base = len(l) - len(l.lstrip())
             # 들여쓴(2칸 이상) 목록 줄은 바로 앞 항목의 하위 목록이다 — 평평하게 펴면 "1항 아래 각 호"가 항 번호를 차지한다. 한 단계만 지원
-            while i < len(lines) and re.match(r"^\s*([-*+]|\d+\.)\s+", lines[i]):
-                txt = re.sub(r"^\s*([-*+]|\d+\.)\s+", "", lines[i]); sub = items and len(lines[i]) - len(lines[i].lstrip()) >= base + 2
-                if sub: items[-1][1].append(txt); items[-1][2] = "ol" if re.match(r"^\s*\d+\.", lines[i]) else "ul"
+            while i < len(lines) and re.match(LI, lines[i]):
+                txt = re.sub(LI, "", lines[i]); sub = bool(items) and len(lines[i]) - len(lines[i].lstrip()) >= base + 2
+                if sub: items[-1][1].append(txt); items[-1][2] = "ol" if re.match(r"^\s*\d+[.)]", lines[i]) else "ul"
                 else: items.append([txt, [], "ul"])
                 i += 1
-                while i < len(lines) and lines[i].startswith("  ") and not re.match(r"^\s*([-*+]|\d+\.)\s+", lines[i]):
+                while i < len(lines) and lines[i].startswith("  ") and not re.match(LI, lines[i]):
                     if sub: items[-1][1][-1] += " " + lines[i].strip()
                     else: items[-1][0] += " " + lines[i].strip()
                     i += 1
-            tag = "ol" if ordered else "ul"
-            out.append(f"<{tag}>" + "".join(f"<li>{inl(x)}" + (f"<{t}>" + "".join(f"<li>{inl(y)}</li>" for y in s) + f"</{t}>" if s else "") + "</li>" for x, s, t in items) + f"</{tag}>"); continue
+            tag = "ol" if num else "ul"; start = f' start="{int(num.group(1))}"' if num and int(num.group(1)) != 1 else ""   # 빈 줄·문단으로 끊긴 목록이 1 부터 다시 세지 않게
+            out.append(f"<{tag}{start}>" + "".join(f"<li>{inl(x)}" + (f"<{t}>" + "".join(f"<li>{inl(y)}</li>" for y in s) + f"</{t}>" if s else "") + "</li>" for x, s, t in items) + f"</{tag}>"); continue
         if l.startswith(">"):
             buf = []
             while i < len(lines) and lines[i].startswith(">"): buf.append(lines[i].lstrip("> ").strip()); i += 1
             out.append("<blockquote>" + inl(" ".join(buf)) + "</blockquote>"); continue
         if not l.strip(): i += 1; continue
-        buf = []
-        while i < len(lines) and lines[i].strip() and not re.match(r"^(#{1,6}\s|```|\||>|\s*([-*+]|\d+\.)\s|-{3,}\s*$)", lines[i]): buf.append(lines[i].strip()); i += 1
+        buf = [l.strip()]; i += 1   # 첫 줄은 무조건 먹는다 — 위에서 아무 블록으로도 잡히지 않은 줄이 여기서도 걸러지면 끝없이 돈다
+        while i < len(lines) and lines[i].strip() and not re.match(rf"^(#{{1,6}}\s|\||>|-{{3,}}\s*$)|{LI}|{FENCE}", lines[i]): buf.append(lines[i].strip()); i += 1
         out.append("<p>" + inl(" ".join(buf)) + "</p>")
     title = next((re.sub(r"^#\s+", "", x) for x in lines if x.startswith("# ")), DOC.name)
     return (f'<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{H.escape(title)}</title>{md_css(THEME)}</head>'
@@ -812,7 +837,9 @@ def reply(h, code, text, ctype="text/plain;charset=utf-8"):
     data = text.encode(); h.send_response(code); h.send_header("Content-Type", ctype)
     h.send_header("Content-Length", str(len(data))); h.end_headers(); h.wfile.write(data)
 
-LAST = [time.time()]   # 마지막 요청 시각. 브라우저 탭이 열려 있으면 2초마다 /mtime 이 들어온다
+LAST = [time.monotonic()]   # 열린 탭의 마지막 요청 시각. 탭은 2초마다 /mtime 을 부른다. monotonic: 맥이 잠든 시간은 유휴로 세지 않는다
+TAB = {"/", "/index.html", "/mtime", "/save", "/confirm"}   # 화면만 부르는 경로. /doc · /health · /status 는 훅·--doctor·다른 문서의 서버가 떠 있는 서버 전부에 찌르므로 세면 유휴 종료가 오지 않는다
+LEAK = re.compile(r'<[a-zA-Z][^\s>/]*(?:\s+[^\s=>"]+(?:="[^"]*")?)*?\s+(id="__rv_\w+"|class="__rv_pin"|data-rv-[\w-]+)')   # 편집기가 만든 요소·속성. 글자만 찾으면 #__rv_bar 를 피해 자리를 잡는 문서 CSS 까지 막는다
 WATCH = [0.0]          # 이 문서를 지켜보는 세션(Monitor)의 마지막 heartbeat
 WATCHED_FOR = int(os.environ.get("REVIEW_WATCH_WINDOW") or 180)   # 이 안에 heartbeat 가 있으면 "감시 연결". Monitor 는 60초마다 보내고 30분마다 만료돼 다시 걸리므로, 한 번 거른 주기까지는 끊김으로 보지 않는다. 환경변수는 검사용이다
 WOKE = [0.0]           # 살아 있는 세션에게 제출을 건넨 시각. Monitor 는 제출을 감지하면 명령 전체가 끝나므로 heartbeat 도 함께 멎는다 — 에이전트가 반영하는 동안은 끊긴 것이 아니다
@@ -833,16 +860,16 @@ def quit_server(why):
 def idle_watch():
     while True:
         time.sleep(60)
-        if A.idle and time.time() - LAST[0] > A.idle * 60: return quit_server(f"{A.idle}분 유휴")
+        if A.idle and time.monotonic() - LAST[0] > A.idle * 60: return quit_server(f"{A.idle}분 유휴")
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def parse_request(self):
         ok = super().parse_request()
-        if ok and not self.path.startswith("/watch"): LAST[0] = time.time()   # 감시 heartbeat 는 "사람이 보고 있다" 가 아니다 — 이걸 세면 유휴 자동 종료가 영원히 오지 않는다
+        if ok and self.path.split("?")[0] in TAB: LAST[0] = time.monotonic()
         return ok
     def do_GET(self):
         if self.path.startswith("/watch"): return self.do_POST()   # GET 으로 보낸 heartbeat 도 받는다 — 404 로 조용히 흘리면 화면이 회색인 채 방치된다
-        if self.path == "/health": return reply(self, 200, json.dumps({"version":3,"doc":str(DOC),"owner":OWNER,"owner_label":OWNER_LABEL,"thread_id":THREAD,"automatic":bool(THREAD and CODEX),"watched":watched(),"working":working()}), "application/json")
+        if self.path == "/health": return reply(self, 200, json.dumps({"version":3,"doc":str(DOC),"owner":OWNER,"owner_label":OWNER_LABEL,"thread_id":THREAD,"automatic":bool(THREAD and CODEX),"watched":watched(),"working":working(),"idle_for":int(time.monotonic()-LAST[0])}), "application/json")
         if self.path == "/status":
             mine = {OWNER} | set(LISTENERS)   # 이어받은 세션 앞으로 간 제출도 이 화면의 대기 건수다. 그 세션의 heartbeat 가 멎어도 미처리 제출이 목록에서 사라지면 안 되므로 '한 번이라도 들었던' 세션을 전부 센다
             st_ = review_events.status(EVENTS, DOC, THREAD if CODEX else None, mine); st_["watched"] = watched(); st_["listeners"] = listeners()
@@ -865,10 +892,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         body = md_to_html(DOC.read_text(encoding="utf-8")) if IS_MD else DOC.read_text(encoding="utf-8")
         ui = (UI.replace("__PRI_COLOR__", "#2f6bdc" if AGENT.lower() == "codex" else "#c96442").replace("__INITIAL__", json.dumps(INITIAL, ensure_ascii=False)).replace("__MTIME__", json.dumps(str(DOC.stat().st_mtime_ns)))
                 .replace("__AGENT__", html_escape(AGENT)).replace("__OWNER_LABEL__", json.dumps(OWNER_LABEL, ensure_ascii=False).replace("<", "\\u003c")).replace("__DELIVERY_LABEL__", ("Codex 자동 전달 연결" if THREAD and CODEX else "자동 전달 미연결 · 제출 저장 후 대화에서 알림 필요") if AGENT.lower() == "codex" else "").replace("__DOC_JSON__", json.dumps(str(DOC), ensure_ascii=False).replace("<", "\\u003c")).replace("__ISMD__", "true" if IS_MD else "false"))
-        body, n = re.subn(r"<head[^>]*>", lambda m: m.group(0) + PRE, body, count=1)
-        if not n: ui = PRE + ui
-        body = body.replace("</body>", ui + "</body>", 1) if "</body>" in body else body + ui
-        reply(self, 200, body, "text/html;charset=utf-8")
+        m = re.search(r"<(head|body|script|style)(?=[\s>])[^>]*>", body, re.I)
+        if m and m.group(1).lower() == "head": body = body[:m.end()] + PRE + body[m.end():]
+        else: ui = PRE + ui
+        reply(self, 200, body + ui, "text/html;charset=utf-8")   # 맨 끝에 붙인다. 브라우저는 </html> 뒤의 요소도 body 에 넣는다. </body> 를 찾아 끼우면 스크립트 문자열 속의 것에 걸리고, 그 뒤에 온 문서 내용은 저장에서 빠진다
     def do_POST(self):
         allowed = {f"http://localhost:{PORT}", f"http://127.0.0.1:{PORT}"}
         if self.headers.get("Host") not in {f"localhost:{PORT}", f"127.0.0.1:{PORT}"} or self.headers.get("Origin") not in allowed | {None}:
@@ -879,8 +906,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             base = self.headers.get("X-Base-Mtime")
             if base and not self.headers.get("X-Force") and base != str(DOC.stat().st_mtime_ns):   # 에이전트가 그 사이 고쳤다
                 return reply(self, 409, "그 사이 문서가 바뀌었습니다")
-            leak = next((m for m in ("__rv_bar", "__rv_pop", "__rv_pin", "__rv_tip", "__rv_js", "__rv_pre", "__rv_feed", "data-rv-note", "data-rv-changed") if m in raw), None)
-            if leak: return reply(self, 400, f"편집기 흔적({leak})이 섞여 들어와 저장하지 않았습니다 — 화면을 새로 고친 뒤 다시 시도하세요")
+            leak = LEAK.search(re.sub(r"(<(script|style)\b[^>]*>).*?</\2>", r"\1", raw, flags=re.S | re.I))
+            if leak: return reply(self, 400, f"편집기 흔적({leak.group(1)})이 섞여 들어와 저장하지 않았습니다 — 화면을 새로 고친 뒤 다시 시도하세요")
             bak = DOC.with_suffix(".html.bak")
             if not bak.exists(): bak.write_bytes(DOC.read_bytes())
             raw = bump_meta(raw); DOC.write_text(raw, encoding="utf-8")
